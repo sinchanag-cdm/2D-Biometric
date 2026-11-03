@@ -137,6 +137,14 @@ class Database:
                 (user_id,)).fetchone()
             return row["counter"]
 
+    def set_hotp_counter(self, user_id: int, value: int) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE otp_secrets SET counter = ? "
+                "WHERE user_id = ? AND kind = 'HOTP'",
+                (value, user_id),
+            )
+
     # ---------- locked files ----------
     def add_locked_file(self, user_id: int, original_name: str,
                         locked_path: str, nonce: Optional[bytes] = None) -> int:

@@ -30,6 +30,12 @@ def test_count_failures():
     log.log_unlock_ok(uid)
     assert log.count_failures(uid) == 2
 
+def test_count_failures_since():
+    log, uid = make()
+    log.log_unlock_fail(uid, "face mismatch")
+    log.log_unlock_fail(uid, "face mismatch")
+    assert log.count_failures_since(uid, 300) == 2
+
 
 def test_otp_logging():
     log, uid = make()

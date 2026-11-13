@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Optional
 
 from storage.db import Database
-
+import time
 # Event names (single source of truth)
 REGISTER = "REGISTER"
 LOCK_FILE = "LOCK_FILE"
@@ -19,6 +19,17 @@ OTP_FAIL = "OTP_FAIL"
 
 
 class Logger:
+
+    def count_failures_since(self, user_id: int, seconds: int) -> int:
+        """Failed unlocks in the last `seconds` seconds (for lockout)."""
+        cutoff = time.time() - seconds
+        row = self.db._conn.execute(
+            "SELECT COUNT(*) AS n FROM audit_log "
+            "WHERE user_id = ? AND event = ? AND ts >= ?",
+            (user_id, UNLOCK_FAIL, cutoff),
+        ).fetchone()
+        return row["n"]
+
     def __init__(self, db: Database):
         self.db = db
 
@@ -62,3 +73,5 @@ class Logger:
             (user_id, UNLOCK_FAIL),
         ).fetchone()
         return row["n"]
+
+    

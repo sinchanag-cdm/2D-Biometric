@@ -1,0 +1,196 @@
+"""face/detect.py - face detection, quality checks and landmarks (Member 3).
+
+Main functions other modules use:
+    get_landmarks(frame)  -> (N, 3) float array of normalised landmarks, or None
+    check_frame(frame)    -> (ok, message)
+    get_face_crop(frame)  -> cropped BGR face image, or None if the frame is not good enough
+    analyze_frame(frame)  -> dict with every detail (used for debugging and evaluation)
+
+Run the live test from the project root:   python -m face.detect
+"""
+from pathlib import Path
+
+import cv2
+import numpy as np
+import mediapipe as mp
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision
+
+from face.camera import open_camera, read_frame
+
+MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "face_landmarker.task"
+
+# Quality thresholds. Tune these on your own laptop with the live test below.
+MIN_BRIGHTNESS = 70          # average grey level of the face (0 = black, 255 = white)
+MAX_BRIGHTNESS = 200
+MIN_SHARPNESS = 40.0         # Laplacian variance; lower means blurrier
+MIN_FACE_WIDTH_RATIO = 0.20  # face must be at least 20% of the frame width
+EDGE_MARGIN = 0.01           # face must not touch the frame edge
+CROP_MARGIN = 0.15           # extra space around the face when cropping
+
+MESSAGES = {
+    "ok": "Good",
+    "no_face": "No face found - look at the camera",
+    "multiple_faces": "More than one face - only one person please",
+    "face_cut_off": "Face is cut off - move to the centre",
+    "face_too_small": "Too far away - move closer",
+    "too_dark": "Too dark - add more light",
+    "too_bright": "Too bright - reduce the light",
+    "too_blurry": "Image is blurry - hold still",
+}
+
+_landmarker = None
+
+
+def _get_landmarker():
+    """Load the MediaPipe Face Landmarker once and reuse it."""
+    global _landmarker
+    if _landmarker is None:
+        if not MODEL_PATH.exists():
+            raise FileNotFoundError(
+                f"Model file not found: {MODEL_PATH}\n"
+                "Run:  python scripts/download_models.py"
+            )
+        options = vision.FaceLandmarkerOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=str(MODEL_PATH)),
+            running_mode=vision.RunningMode.IMAGE,
+            num_faces=2,  # ask for 2 so we can detect "more than one face"
+        )
+        _landmarker = vision.FaceLandmarker.create_from_options(options)
+    return _landmarker
+
+
+def _detect_all(frame):
+    """Return a list with one (N, 3) landmark array per detected face."""
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # OpenCV is BGR, MediaPipe wants RGB
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
+    result = _get_landmarker().detect(mp_image)
+    faces = []
+    for face in result.face_landmarks:
+        faces.append(np.array([[p.x, p.y, p.z] for p in face], dtype=np.float32))
+    return faces
+
+
+def get_landmarks(frame):
+    """Landmarks of the single face in the frame (values 0..1), or None.
+
+    Returns None if there is no face or more than one face.
+    Member 4 (liveness) uses this too.
+    """
+    faces = _detect_all(frame)
+    if len(faces) != 1:
+        return None
+    return faces[0]
+
+
+def face_box(landmarks, frame_shape, margin=CROP_MARGIN):
+    """Pixel box (x1, y1, x2, y2) around the landmarks, with a margin, clipped to the frame."""
+    h, w = frame_shape[:2]
+    xs, ys = landmarks[:, 0] * w, landmarks[:, 1] * h
+    x1, x2 = xs.min(), xs.max()
+    y1, y2 = ys.min(), ys.max()
+    pad_x, pad_y = (x2 - x1) * margin, (y2 - y1) * margin
+    x1 = int(max(0, x1 - pad_x))
+    y1 = int(max(0, y1 - pad_y))
+    x2 = int(min(w, x2 + pad_x))
+    y2 = int(min(h, y2 + pad_y))
+    return x1, y1, x2, y2
+
+
+def analyze_frame(frame):
+    """Run every check and return a dictionary with the details."""
+    info = {
+        "ok": False,
+        "reason": "no_face",
+        "message": MESSAGES["no_face"],
+        "brightness": None,
+        "sharpness": None,
+        "landmarks": None,
+        "box": None,
+    }
+
+    def finish(reason):
+        info["reason"] = reason
+        info["message"] = MESSAGES[reason]
+        info["ok"] = reason == "ok"
+        return info
+
+    faces = _detect_all(frame)
+    if len(faces) == 0:
+        return finish("no_face")
+    if len(faces) > 1:
+        return finish("multiple_faces")
+
+    lm = faces[0]
+    info["landmarks"] = lm
+    box = face_box(lm, frame.shape)
+    info["box"] = box
+
+    xs, ys = lm[:, 0], lm[:, 1]
+    if (xs.min() < EDGE_MARGIN or xs.max() > 1 - EDGE_MARGIN
+            or ys.min() < EDGE_MARGIN or ys.max() > 1 - EDGE_MARGIN):
+        return finish("face_cut_off")
+    if (xs.max() - xs.min()) < MIN_FACE_WIDTH_RATIO:
+        return finish("face_too_small")
+
+    x1, y1, x2, y2 = box
+    crop = frame[y1:y2, x1:x2]
+    if crop.size == 0:
+        return finish("face_cut_off")
+
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    info["brightness"] = float(gray.mean())
+    # Resize first so the sharpness number does not depend on how close you sit.
+    info["sharpness"] = float(cv2.Laplacian(cv2.resize(gray, (200, 200)), cv2.CV_64F).var())
+
+    if info["brightness"] < MIN_BRIGHTNESS:
+        return finish("too_dark")
+    if info["brightness"] > MAX_BRIGHTNESS:
+        return finish("too_bright")
+    if info["sharpness"] < MIN_SHARPNESS:
+        return finish("too_blurry")
+    return finish("ok")
+
+
+def check_frame(frame):
+    """Return (ok, message) for a frame."""
+    info = analyze_frame(frame)
+    return info["ok"], info["message"]
+
+
+def get_face_crop(frame):
+    """Return the cropped BGR face if the frame passes every check, otherwise None."""
+    info = analyze_frame(frame)
+    if not info["ok"]:
+        return None
+    x1, y1, x2, y2 = info["box"]
+    return frame[y1:y2, x1:x2].copy()
+
+
+def _live_test():
+    """Show the camera with the status and the numbers. Press q to quit."""
+    cap = open_camera()
+    try:
+        while True:
+            frame = read_frame(cap)
+            info = analyze_frame(frame)
+            colour = (0, 200, 0) if info["ok"] else (0, 0, 255)  # BGR: green or red
+            if info["box"] is not None:
+                x1, y1, x2, y2 = info["box"]
+                cv2.rectangle(frame, (x1, y1), (x2, y2), colour, 2)
+            cv2.putText(frame, info["message"], (10, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, colour, 2)
+            if info["brightness"] is not None:
+                text = f"brightness {info['brightness']:.0f}   sharpness {info['sharpness']:.0f}"
+                cv2.putText(frame, text, (10, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            cv2.imshow("FaceLock detect test (press q to quit)", frame)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    _live_test()

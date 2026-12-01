@@ -1,14 +1,10 @@
 venv/
-<<<<<<< HEAD
 __pycache__/
+.pytest_cache/
 *.pyc
 models/
 data/
 *.db
 *.key
-=======
-data/
-__pycache__/
-.pytest_cache/
-*.pyc
->>>>>>> 20650f0eb035f492b4878f919f1a8f93dc6218f5
+*.locked
+requirements-mine.txt

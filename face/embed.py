@@ -6,6 +6,14 @@ Main functions other modules use:
     make_template(embeddings)   -> one averaged, unit-length embedding (the enrolled face)
     cosine_similarity(a, b)     -> float, higher means more alike (max 1.0)
     embed_crop(crop)            -> embedding of an already-cropped face image
+    embed_crops(crops)          -> embeddings of several crops in one batch (faster)
+
+Preprocessing (checked against the DeepFace 0.0.104/0.0.105 source):
+  * get_face_crop() now gives a tight, eye-levelled, SQUARE 160x160 crop, so DeepFace's
+    resize step does nothing. The old loose rectangle was padded with black bars.
+  * The crop is passed as BGR. With detector_backend="skip" DeepFace flips it to RGB and
+    back, so the model gets the same colour order as in DeepFace's own pipeline.
+    Do NOT convert to RGB yourself.
 
 The first call downloads the FaceNet weights (about 90 MB) and needs internet once.
 """
@@ -31,7 +39,7 @@ def _get_deepface():
 
 def _normalise(vector):
     """Scale a vector to length 1, so comparing faces only depends on direction."""
-    v = np.asarray(vector, dtype=np.float64)
+    v = np.asarray(vector, dtype=np.float64).reshape(-1)   # a batch of 1 can come back as (1, 128)
     norm = np.linalg.norm(v)
     if norm == 0:
         raise ValueError("Embedding has zero length.")
@@ -52,6 +60,25 @@ def embed_crop(crop):
     if isinstance(first, list):       # some DeepFace versions nest the result
         first = first[0]
     return _normalise(first["embedding"])
+
+
+def embed_crops(crops):
+    """Unit-length embeddings of several cropped faces, in one batch."""
+    if len(crops) == 0:
+        return []
+    deepface = _get_deepface()
+    results = deepface.represent(
+        img_path=[np.ascontiguousarray(c) for c in crops],
+        model_name=MODEL_NAME,
+        detector_backend="skip",
+        enforce_detection=False,
+        align=False,
+    )
+    out = []
+    for r in results:
+        first = r[0] if isinstance(r, list) else r
+        out.append(_normalise(first["embedding"]))
+    return out
 
 
 def get_embedding(frame):
@@ -83,4 +110,4 @@ def cosine_similarity(a, b):
     """Cosine similarity between two embeddings (1.0 = identical direction)."""
     a = np.asarray(a, dtype=np.float64)
     b = np.asarray(b, dtype=np.float64)
-    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))

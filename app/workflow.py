@@ -94,11 +94,18 @@ class Workflow:
         return uid, key
 
     # ---------- lock / unlock (no OTP, no typing) ----------
-    def lock(self, username: str, path, out_dir=None) -> Path:
+        # ---------- lock / unlock (no OTP, no typing) ----------
+    def lock(self, username: str, path, out_dir=None, delete_original: bool = True) -> Path:
         uid, key = self._authenticate(username)
         locked, nonce = lock_file(path, key, out_dir)
         name = Path(path).name
         self.db.add_locked_file(uid, name, str(locked), nonce)
+
+        locked_p, orig_p = Path(locked), Path(path)
+        if (delete_original and locked_p.is_file() and locked_p.stat().st_size > 0
+                and locked_p.resolve() != orig_p.resolve()):
+            orig_p.unlink()
+
         self.log.log_lock_file(uid, name)
         return locked
 

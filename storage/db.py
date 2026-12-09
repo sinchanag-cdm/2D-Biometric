@@ -8,6 +8,7 @@ Stores only non-secret / public material:
 NEVER stores: raw face images, raw embeddings, or the derived key.
 """
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -61,23 +62,24 @@ class Database:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path)
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(SCHEMA)
 
     @contextmanager
     def _tx(self):
-        try:
-            yield self._conn
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
+        with self._lock:
+            try:
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def close(self):
         self._conn.close()
-
     # ---------- users ----------
     def add_user(self, username: str) -> int:
         with self._tx() as c:
@@ -174,5 +176,10 @@ class Database:
 
     def get_logs(self, limit: int = 100):
         return self._conn.execute(
-            "SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?", (limit,)
+            """SELECT a.id, a.ts, a.user_id, u.username, a.event, a.detail
+               FROM audit_log a
+               LEFT JOIN users u ON u.id = a.user_id
+               ORDER BY a.ts DESC, a.id DESC
+               LIMIT ?""",
+            (limit,),
         ).fetchall()

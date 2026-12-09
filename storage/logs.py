@@ -56,16 +56,18 @@ class Logger:
     def recent(self, limit: int = 50):
         """Return recent logs as plain dicts, newest first (for the UI)."""
         rows = self.db.get_logs(limit)
-        return [
-            {
+        out = []
+        for r in rows:
+            item = {
                 "time": datetime.fromtimestamp(r["ts"]).strftime("%Y-%m-%d %H:%M:%S"),
                 "user_id": r["user_id"],
                 "event": r["event"],
                 "detail": r["detail"] or "",
             }
-            for r in rows
-        ]
-
+            if "username" in r.keys():
+                item["username"] = r["username"]
+            out.append(item)
+        return out
     def count_failures(self, user_id: int) -> int:
         """Number of failed unlock attempts for a user (useful for lockout logic)."""
         row = self.db._conn.execute(
@@ -73,5 +75,3 @@ class Logger:
             (user_id, UNLOCK_FAIL),
         ).fetchone()
         return row["n"]
-
-    

@@ -38,6 +38,17 @@ CREATE TABLE IF NOT EXISTS otp_secrets (
     PRIMARY KEY (user_id, kind)
 );
 
+
+CREATE TABLE IF NOT EXISTS otp_secrets (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind    TEXT NOT NULL CHECK (kind IN ('HOTP', 'TOTP')),
+    secret  TEXT NOT NULL,
+    counter INTEGER NOT NULL DEFAULT 0,   -- used by HOTP
+    last_step INTEGER NOT NULL DEFAULT -1, -- last accepted TOTP step (replay protection)
+    PRIMARY KEY (user_id, kind)
+);
+
+
 CREATE TABLE IF NOT EXISTS locked_files (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -67,6 +78,12 @@ class Database:
         self._lock = threading.RLock()
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(SCHEMA)
+
+        cols = [r["name"] for r in self._conn.execute("PRAGMA table_info(otp_secrets)")]
+        if "last_step" not in cols:
+            self._conn.execute(
+                "ALTER TABLE otp_secrets ADD COLUMN last_step INTEGER NOT NULL DEFAULT -1")
+            self._conn.commit()
 
     @contextmanager
     def _tx(self):
@@ -146,6 +163,16 @@ class Database:
                 "WHERE user_id = ? AND kind = 'HOTP'",
                 (value, user_id),
             )
+
+    def set_totp_last_step(self, user_id: int, step: int) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE otp_secrets SET last_step = ? "
+                "WHERE user_id = ? AND kind = 'TOTP'",
+                (step, user_id),
+            )
+
+
 
     # ---------- locked files ----------
     def add_locked_file(self, user_id: int, original_name: str,

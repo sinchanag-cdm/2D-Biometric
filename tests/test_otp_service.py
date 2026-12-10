@@ -1,3 +1,10 @@
+import time
+
+from otp.otp import totp
+from otp.service import OTPService
+from storage.db import Database
+
+
 from otp.otp import hotp, totp
 from otp.service import OTPService
 from storage.db import Database
@@ -40,3 +47,21 @@ def test_results_are_logged():
     svc.enroll(uid, "TOTP")
     svc.verify(uid, "TOTP", "000000")
     assert svc.log.recent()[0]["event"] == "OTP_FAIL"
+
+def test_totp_code_works_once():
+    db = Database(":memory:")
+    svc = OTPService(db)
+    uid = db.add_user("alice")
+    secret = svc.enroll(uid, "TOTP")
+    code = totp(secret)
+    assert svc.verify(uid, "TOTP", code) is True
+    assert svc.verify(uid, "TOTP", code) is False   # same code again: rejected
+
+
+def test_totp_newer_code_still_accepted():
+    db = Database(":memory:")
+    svc = OTPService(db)
+    uid = db.add_user("alice")
+    secret = svc.enroll(uid, "TOTP")
+    assert svc.verify(uid, "TOTP", totp(secret)) is True
+    assert svc.verify(uid, "TOTP", totp(secret, time.time() + 30)) is True  # next step

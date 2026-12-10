@@ -75,3 +75,9 @@ class Logger:
             (user_id, UNLOCK_FAIL),
         ).fetchone()
         return row["n"]
+
+    def log_attempt(self, folder_id: str, method: str, success: bool, reason: str = ""):
+        """Hook for vault.py: Vault(on_attempt=logger.log_attempt)."""
+        event = "ATTEMPT_OK" if success else "ATTEMPT_FAIL"
+        detail = f"{method}: {reason or 'ok'} [folder {str(folder_id)[:8]}]"
+        self.db.log_event(event, None, detail)

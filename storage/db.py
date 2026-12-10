@@ -7,6 +7,8 @@ Stores only non-secret / public material:
   - audit log
 NEVER stores: raw face images, raw embeddings, or the derived key.
 """
+
+import json
 import sqlite3
 import threading
 import time
@@ -64,6 +66,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
     event   TEXT NOT NULL,      -- e.g. REGISTER, UNLOCK_OK, UNLOCK_FAIL
     detail  TEXT,
     ts      REAL NOT NULL
+);
+
+
+CREATE TABLE IF NOT EXISTS vault_records (
+    folder_id   TEXT PRIMARY KEY,
+    record_json TEXT NOT NULL,
+    updated_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vault_counters (
+    folder_id    TEXT PRIMARY KEY,
+    failures     INTEGER NOT NULL DEFAULT 0,
+    locked_until REAL NOT NULL DEFAULT 0
 );
 """
 
@@ -192,6 +207,32 @@ class Database:
             (user_id,),
         ).fetchall()
 
+
+        # ---------- vault records (used by vault.py, see docs/interfaces.md) ----------
+    def save_record(self, folder_id: str, record: dict) -> None:
+        with self._tx() as c:
+            c.execute(
+                """INSERT OR REPLACE INTO vault_records (folder_id, record_json, updated_at)
+                   VALUES (?, ?, ?)""",
+                (folder_id, json.dumps(record), time.time()),
+            )
+
+    def load_record(self, folder_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT record_json FROM vault_records WHERE folder_id = ?",
+                (folder_id,),
+            ).fetchone()
+        return json.loads(row["record_json"]) if row else None
+
+    def delete_record(self, folder_id: str) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM vault_records WHERE folder_id = ?", (folder_id,))
+            c.execute("DELETE FROM vault_counters WHERE folder_id = ?", (folder_id,))
+
+    def counter_store(self, folder_id: str):
+        return _Counters(self, folder_id)
+
     # ---------- audit log (logs.py can wrap these) ----------
     def log_event(self, event: str, user_id: Optional[int] = None,
                   detail: Optional[str] = None) -> None:
@@ -210,3 +251,28 @@ class Database:
                LIMIT ?""",
             (limit,),
         ).fetchall()
+
+class _Counters:
+    """Failed-attempt counters, saved so a lockout survives a restart."""
+
+    def __init__(self, db: "Database", folder_id: str):
+        self.db = db
+        self.folder_id = folder_id
+
+    def load(self):
+        with self.db._lock:
+            row = self.db._conn.execute(
+                "SELECT failures, locked_until FROM vault_counters WHERE folder_id = ?",
+                (self.folder_id,),
+            ).fetchone()
+        if row is None:
+            return 0, 0.0
+        return row["failures"], row["locked_until"]
+
+    def save(self, failures, locked_until):
+        with self.db._tx() as c:
+            c.execute(
+                """INSERT OR REPLACE INTO vault_counters (folder_id, failures, locked_until)
+                   VALUES (?, ?, ?)""",
+                (self.folder_id, failures, locked_until),
+            )

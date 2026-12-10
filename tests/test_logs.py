@@ -41,3 +41,13 @@ def test_otp_logging():
     log, uid = make()
     log.log_otp(uid, ok=False, kind="HOTP")
     assert log.recent()[0]["event"] == "OTP_FAIL"
+
+def test_log_attempt_from_vault_hook():
+    log, _ = make()
+    log.log_attempt("abcdef123456", "face", False, "face not recognised")
+    log.log_attempt("abcdef123456", "password", True, "")
+    rows = log.recent()
+    assert rows[0]["event"] == "ATTEMPT_OK"
+    assert rows[1]["event"] == "ATTEMPT_FAIL"
+    assert "face not recognised" in rows[1]["detail"]
+    assert "abcdef12" in rows[1]["detail"]

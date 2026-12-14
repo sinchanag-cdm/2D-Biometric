@@ -66,6 +66,7 @@ def _run_enrollment(wf, username: str, kind: str) -> None:
     except ValueError as exc:
         st.session_state["_reg_result"] = {
             "ok": False,
+            "retryable": False,
             "username": username,
             "kind": kind,
             "headline": "Username already registered",
@@ -76,6 +77,7 @@ def _run_enrollment(wf, username: str, kind: str) -> None:
         headline, tip = state.friendly_error(str(exc))
         st.session_state["_reg_result"] = {
             "ok": False,
+            "retryable": True,
             "username": username,
             "kind": kind,
             "headline": headline,
@@ -86,6 +88,7 @@ def _run_enrollment(wf, username: str, kind: str) -> None:
         headline, tip = state.friendly_error(str(exc))
         st.session_state["_reg_result"] = {
             "ok": False,
+            "retryable": True,
             "username": username,
             "kind": kind,
             "headline": headline,
@@ -227,8 +230,9 @@ def render(wf) -> None:
                     st.rerun()
         else:
             theme.card_error(res["headline"], res["detail"], res["tip"])
-            r1, r2 = st.columns([1, 2])
-            if r1.button("Retake Capture", type="primary", width="stretch", key="reg_retake_fail"):
-                _run_enrollment(wf, res["username"], res["kind"])
-                st.rerun()
-            r2.caption("Adjust lighting or distance, then press Retake Capture.")
+            if res.get("retryable", True):
+                r1, r2 = st.columns([1, 2])
+                if r1.button("Retake Capture", type="primary", width="stretch", key="reg_retake_fail"):
+                    _run_enrollment(wf, res["username"], res["kind"])
+                    st.rerun()
+                r2.caption("Adjust lighting or distance, then press Retake Capture.")

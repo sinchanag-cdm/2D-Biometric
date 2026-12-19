@@ -26,10 +26,10 @@ from crypto import keys
 from face import fuzzy
 
 # "auto": fuzzy first, then template match.  "fuzzy": fuzzy only.  "template": match only.
-FACE_MODE = "auto"
+FACE_MODE = "template"
 # Cosine similarity needed for the template match. Tune it with eval/run_face_trials.py:
 # pick the value where FAR and FRR are both lowest for YOUR data.
-MATCH_THRESHOLD = 0.70
+MATCH_THRESHOLD = 0.56
 
 # What the last reproduce_key() call did, for the UI and the logs (no secrets in here).
 last_result = {"method": None, "score": None}

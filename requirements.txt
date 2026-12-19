@@ -12,7 +12,7 @@ tf_keras==2.21.0
 numpy==2.4.6
 
 # fuzzy extractor (BCH error-correcting code)
-galois>=0.4.11
+galois>=0.4.11,<0.5     # 0.5 changed decode() and breaks fuzzy.py
 
 # crypto
 cryptography==50.0.2
@@ -24,4 +24,5 @@ pillow==13.0.0
 # testing and results
 pytest==9.2.0
 pandas==3.1.1
+scikit-learn==1.9.1     # only for scripts/get_public_faces.py (LFW download)
 matplotlib==3.11.2

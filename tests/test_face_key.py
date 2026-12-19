@@ -6,13 +6,13 @@ from face import face_key, fuzzy
 from tests.helpers import frames_of, new_person
 
 
-def test_same_person_gets_key_back_through_fuzzy(rng):
+def test_same_person_gets_key_back_through_fuzzy(rng, monkeypatch):
+    monkeypatch.setattr(face_key, "FACE_MODE", "auto")
     me = new_person(rng)
     key, helper, salt = face_key.enroll_key(frames_of(me, rng, 10))
     assert len(key) == 32 and len(salt) == 16
     assert face_key.reproduce_key(frames_of(me, rng, 5), helper, salt) == key
     assert face_key.last_result["method"] == "fuzzy"
-
 
 def test_single_embedding_works_too(rng):
     me = new_person(rng)

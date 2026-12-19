@@ -28,7 +28,7 @@ If you don't have the face model yet: `python scripts/download_models.py`
 python -m pytest -q
 ```
 
-You should see `83 passed`. These tests need no camera: they use pretend faces.
+You should see `86 passed`. These tests need no camera: they use pretend faces.
 
 ## 3. Look at the new face crop (important for accuracy)
 
@@ -96,15 +96,37 @@ Record `me_normal2` on another day too. Your old `me_...` sessions were cut with
 crop, so record them again (delete those folders first). If `data\eval_cache` exists,
 delete it as well.
 
-## 7. Run the trials for the report
+## 7. Strangers from a public dataset (if you can't record other people)
+
+FAR needs faces of other people. If nobody else can be recorded, use Labeled Faces in
+the Wild (LFW), a free public research dataset of photos of famous people:
+
+```
+pip install scikit-learn==1.9.1
+python scripts/get_public_faces.py
+```
+
+The first time it downloads about 230 MB, then copies 300 strangers (5 photos each) into
+`data\public_faces\`. The trials script finds that folder by itself. Every stranger goes
+through the same face check, crop and FaceNet steps as your own frames, and is used
+**only** as a "wrong person" trying to unlock. Nobody from the dataset is enrolled.
+
+Write this in the report: the strangers are press photos from other cameras, not your
+webcam, so the FAR they give is probably a bit better than FAR against real people
+sitting at your laptop.
+
+## 8. Run the trials for the report
 
 ```
 python eval/run_face_trials.py
 ```
 
-It prints FAR, FRR, a suggested threshold, the fuzzy-key success rate per light level,
-the bit-error rates and the timings, and saves CSV files and four charts in
-`eval/results/` (people appear as P1, P2 ... only).
+It prints FAR, FRR, a suggested threshold, the threshold that keeps FAR at 1% or less,
+the fuzzy-key success rate per light level, the bit-error rates and the timings, and
+saves CSV files and four charts in `eval/results/` (people appear as P1, P2 ... only).
+Lines ending in `_public` are the dataset strangers; lines ending in `_recorded` are
+people you recorded yourself (empty if you have none). Add `--no-public` to leave the
+dataset strangers out.
 
 Then open `face/face_key.py` and set `MATCH_THRESHOLD` to the suggested threshold.
 
@@ -112,7 +134,7 @@ If `fuzzy_key_success_%` is low but the template FAR and FRR are good, set
 `FACE_MODE = "template"` in `face/face_key.py`, and say in the report that the fuzzy
 extractor was measured but the template match was used (section 11.5 of your notes).
 
-## 8. Put it on GitHub (on your branch, never main)
+## 9. Put it on GitHub (on your branch, never main)
 
 ```
 git fetch origin
@@ -123,7 +145,7 @@ git status --short
 `git status` must not list `venv`, `data`, `models` or any picture. Then:
 
 ```
-git add face liveness app crypto otp ui eval tests docs requirements.txt .gitignore
+git add face liveness app crypto otp ui eval scripts tests docs requirements.txt .gitignore
 git commit -m "face: tight aligned crop, fuzzy extractor, template fallback, liveness, UI, trials"
 git push -u origin feature/face-identity
 ```

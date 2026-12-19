@@ -1,0 +1,29 @@
+time,label,passed,reason,actions,detail
+2026-12-19 21:39:43,real,True,,"turn_left,turn_right,blink",
+2026-12-19 21:40:03,real,True,,"open_mouth,blink,look_down",
+2026-12-19 21:40:15,real,True,,"blink,look_down",
+2026-12-19 21:40:31,real,True,,"open_mouth,look_down",
+2026-12-19 21:40:52,real,True,,"open_mouth,look_down",
+2026-12-19 21:41:51,photo,False,timeout,"open_mouth,blink,turn_right",timed out on open_mouth (progress 0/3)
+2026-12-19 21:42:06,photo,False,timeout,"open_mouth,blink,look_down",timed out on open_mouth (progress 0/3)
+2026-12-19 22:15:05,real,True,,"blink,look_up",
+2026-12-19 22:15:42,real,False,not_neutral,"open_mouth,look_down,turn_right",failed during step 1 (open_mouth)
+2026-12-19 22:15:53,real,True,,"blink,turn_left",
+2026-12-19 22:16:06,real,True,,"turn_right,open_mouth",
+2026-12-19 22:16:23,real,True,,"blink,turn_left",
+2026-12-19 22:16:34,real,False,wrong_action,"look_down,turn_left,turn_right",did look_up instead of turn_left
+2026-12-19 22:16:45,real,True,,"look_down,turn_left",
+2026-12-19 22:16:57,real,True,,"turn_left,open_mouth,look_up",
+2026-12-19 22:17:09,real,True,,"turn_left,blink,open_mouth",
+2026-12-19 22:17:20,real,True,,"look_up,turn_right,turn_left",
+2026-12-19 22:17:31,real,False,wrong_action,"look_down,open_mouth",did turn_left instead of open_mouth
+2026-12-19 22:17:51,real,False,not_neutral,"turn_left,look_down",failed during step 1 (turn_left)
+2026-12-19 22:18:03,real,True,,"blink,open_mouth",
+2026-12-19 22:18:18,photo,False,timeout,"open_mouth,look_up,blink",timed out on open_mouth (progress 0/3)
+2026-12-19 22:18:34,photo,False,timeout,"turn_right,blink",timed out on turn_right (progress 0/3)
+2026-12-19 22:18:49,photo,False,timeout,"look_down,open_mouth,turn_right",timed out on look_down (progress 0/3)
+2026-12-19 22:19:03,photo,False,timeout,"look_down,turn_right",timed out on look_down (progress 0/3)
+2026-12-19 22:19:24,video,False,wrong_action,"look_up,blink,look_down",did turn_right instead of look_up
+2026-12-19 22:19:36,video,False,wrong_action,"turn_right,open_mouth,blink",did turn_left instead of turn_right
+2026-12-19 22:19:51,video,True,,"look_down,open_mouth",
+2026-12-19 22:20:06,video,False,wrong_action,"blink,turn_right,look_down",did turn_left instead of look_down

@@ -3,11 +3,13 @@
 Other modules call these named functions instead of passing raw event
 strings, so event names stay consistent across the project.
 """
+import os
+import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from storage.db import Database
-import time
 # Event names (single source of truth)
 REGISTER = "REGISTER"
 LOCK_FILE = "LOCK_FILE"
@@ -56,16 +58,18 @@ class Logger:
     def recent(self, limit: int = 50):
         """Return recent logs as plain dicts, newest first (for the UI)."""
         rows = self.db.get_logs(limit)
-        return [
-            {
+        out = []
+        for r in rows:
+            item = {
                 "time": datetime.fromtimestamp(r["ts"]).strftime("%Y-%m-%d %H:%M:%S"),
                 "user_id": r["user_id"],
                 "event": r["event"],
                 "detail": r["detail"] or "",
             }
-            for r in rows
-        ]
-
+            if "username" in r.keys():
+                item["username"] = r["username"]
+            out.append(item)
+        return out
     def count_failures(self, user_id: int) -> int:
         """Number of failed unlock attempts for a user (useful for lockout logic)."""
         row = self.db._conn.execute(
@@ -74,4 +78,29 @@ class Logger:
         ).fetchone()
         return row["n"]
 
+    def log_attempt(self, folder_id: str, method: str, success: bool, reason: str = ""):
+        """Hook for vault.py: Vault(on_attempt=...)."""
+        event = "ATTEMPT_OK" if success else "ATTEMPT_FAIL"
+        folder = Path(str(folder_id)).name or str(folder_id)[:20]
+        detail = f"{method}: {reason or 'ok'} [folder {folder}]"
+        self.db.log_event(event, None, detail)
+
     
+
+_default_logger = None
+
+
+def log_attempt(folder_id, method, success, reason=""):
+    """Module-level hook used by main.build_vault() (see docs/interfaces.md).
+
+    Never raises: the vault ignores logger errors, and a log failure must
+    not block an unlock."""
+    global _default_logger
+    if _default_logger is None and "PYTEST_CURRENT_TEST" in os.environ:
+        return   # don't write test runs into the real database
+    try:
+        if _default_logger is None:
+            _default_logger = Logger(Database())
+        _default_logger.log_attempt(folder_id, method, success, reason)
+    except Exception:
+        pass

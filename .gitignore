@@ -2,9 +2,41 @@ venv/
 __pycache__/
 .pytest_cache/
 *.pyc
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+venv/
+.venv/
+
+# Face models, databases, keys (from the team's main)
 models/
-data/
 *.db
 *.key
 *.locked
 requirements-mine.txt
+
+# PyInstaller output
+build/
+dist/
+*.spec
+
+# NEVER commit face data or volunteer samples (privacy / consent)
+data/
+samples/
+volunteers/
+face_data/
+*.npy
+*.mp4
+
+# Local vault data and anything locked during testing
+*.locked
+*.locked.tmp
+*.unlocking
+vault_data.json
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

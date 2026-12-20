@@ -51,3 +51,14 @@ def verify_totp(secret: str, code: str, for_time: Optional[float] = None,
         if hmac.compare_digest(totp(secret, t + w * step, step, digits), code):
             return True
     return False
+
+def verify_totp_step(secret: str, code: str, for_time: Optional[float] = None,
+                     step: int = 30, window: int = 1, digits: int = 6) -> Optional[int]:
+    """Like verify_totp, but returns the matching time step (or None).
+    The caller stores the step and rejects anything not newer, to stop replay."""
+    t = time.time() if for_time is None else for_time
+    for w in range(-window, window + 1):
+        if hmac.compare_digest(totp(secret, t + w * step, step, digits), code):
+            return int((t + w * step) // step)
+    return None
+

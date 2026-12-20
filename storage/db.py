@@ -8,7 +8,10 @@ Stores only non-secret / public material:
   - audit log
 NEVER stores: raw face images, raw embeddings, or the derived key.
 """
+
+import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -38,6 +41,17 @@ CREATE TABLE IF NOT EXISTS otp_secrets (
     PRIMARY KEY (user_id, kind)
 );
 
+
+CREATE TABLE IF NOT EXISTS otp_secrets (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind    TEXT NOT NULL CHECK (kind IN ('HOTP', 'TOTP')),
+    secret  TEXT NOT NULL,
+    counter INTEGER NOT NULL DEFAULT 0,   -- used by HOTP
+    last_step INTEGER NOT NULL DEFAULT -1, -- last accepted TOTP step (replay protection)
+    PRIMARY KEY (user_id, kind)
+);
+
+
 CREATE TABLE IF NOT EXISTS locked_files (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -62,6 +76,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
     detail  TEXT,
     ts      REAL NOT NULL
 );
+
+
+CREATE TABLE IF NOT EXISTS vault_records (
+    folder_id   TEXT PRIMARY KEY,
+    record_json TEXT NOT NULL,
+    updated_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vault_counters (
+    folder_id    TEXT PRIMARY KEY,
+    failures     INTEGER NOT NULL DEFAULT 0,
+    locked_until REAL NOT NULL DEFAULT 0
+);
 """
 
 
@@ -70,23 +97,30 @@ class Database:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path)
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(SCHEMA)
 
+        cols = [r["name"] for r in self._conn.execute("PRAGMA table_info(otp_secrets)")]
+        if "last_step" not in cols:
+            self._conn.execute(
+                "ALTER TABLE otp_secrets ADD COLUMN last_step INTEGER NOT NULL DEFAULT -1")
+            self._conn.commit()
+
     @contextmanager
     def _tx(self):
-        try:
-            yield self._conn
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
+        with self._lock:
+            try:
+                yield self._conn
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def close(self):
         self._conn.close()
-
     # ---------- users ----------
     def add_user(self, username: str) -> int:
         with self._tx() as c:
@@ -154,6 +188,16 @@ class Database:
                 (value, user_id),
             )
 
+    def set_totp_last_step(self, user_id: int, step: int) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE otp_secrets SET last_step = ? "
+                "WHERE user_id = ? AND kind = 'TOTP'",
+                (step, user_id),
+            )
+
+
+
     # ---------- locked files ----------
     def add_locked_file(self, user_id: int, original_name: str,
                         locked_path: str, nonce: Optional[bytes] = None) -> int:
@@ -214,6 +258,31 @@ class Database:
             c.execute("UPDATE backup_codes SET used = 1, wrapped_key = x'' WHERE id = ?",
                       (code_id,))
 
+        # ---------- vault records (used by vault.py, see docs/interfaces.md) ----------
+    def save_record(self, folder_id: str, record: dict) -> None:
+        with self._tx() as c:
+            c.execute(
+                """INSERT OR REPLACE INTO vault_records (folder_id, record_json, updated_at)
+                   VALUES (?, ?, ?)""",
+                (folder_id, json.dumps(record), time.time()),
+            )
+
+    def load_record(self, folder_id: str):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT record_json FROM vault_records WHERE folder_id = ?",
+                (folder_id,),
+            ).fetchone()
+        return json.loads(row["record_json"]) if row else None
+
+    def delete_record(self, folder_id: str) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM vault_records WHERE folder_id = ?", (folder_id,))
+            c.execute("DELETE FROM vault_counters WHERE folder_id = ?", (folder_id,))
+
+    def counter_store(self, folder_id: str):
+        return _Counters(self, folder_id)
+
     # ---------- audit log (logs.py can wrap these) ----------
     def log_event(self, event: str, user_id: Optional[int] = None,
                   detail: Optional[str] = None) -> None:
@@ -225,5 +294,35 @@ class Database:
 
     def get_logs(self, limit: int = 100):
         return self._conn.execute(
-            "SELECT * FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?", (limit,)
+            """SELECT a.id, a.ts, a.user_id, u.username, a.event, a.detail
+               FROM audit_log a
+               LEFT JOIN users u ON u.id = a.user_id
+               ORDER BY a.ts DESC, a.id DESC
+               LIMIT ?""",
+            (limit,),
         ).fetchall()
+
+class _Counters:
+    """Failed-attempt counters, saved so a lockout survives a restart."""
+
+    def __init__(self, db: "Database", folder_id: str):
+        self.db = db
+        self.folder_id = folder_id
+
+    def load(self):
+        with self.db._lock:
+            row = self.db._conn.execute(
+                "SELECT failures, locked_until FROM vault_counters WHERE folder_id = ?",
+                (self.folder_id,),
+            ).fetchone()
+        if row is None:
+            return 0, 0.0
+        return row["failures"], row["locked_until"]
+
+    def save(self, failures, locked_until):
+        with self.db._tx() as c:
+            c.execute(
+                """INSERT OR REPLACE INTO vault_counters (folder_id, failures, locked_until)
+                   VALUES (?, ?, ?)""",
+                (self.folder_id, failures, locked_until),
+            )

@@ -1,5 +1,5 @@
 """Ties the OTP maths to the database and the audit log."""
-from otp.otp import generate_secret, verify_hotp, verify_totp
+from otp.otp import generate_secret, verify_hotp, verify_totp_step
 from storage.db import Database
 from storage.logs import Logger
 
@@ -29,7 +29,11 @@ class OTPService:
                 # move past the used counter so the same code can't be replayed
                 self.db.set_hotp_counter(user_id, matched + 1)
         else:
-            ok = verify_totp(row["secret"], code)
+            step = verify_totp_step(row["secret"], code)
+            # accept only a step newer than the last one used: a code works once
+            ok = step is not None and step > row["last_step"]
+            if ok:
+                self.db.set_totp_last_step(user_id, step)
 
         self.log.log_otp(user_id, ok, kind)
         return ok

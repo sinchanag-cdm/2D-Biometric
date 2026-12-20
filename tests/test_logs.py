@@ -2,6 +2,7 @@ from storage.db import Database
 from storage.logs import Logger
 
 
+
 def make():
     db = Database(":memory:")
     uid = db.add_user("alice")
@@ -41,3 +42,30 @@ def test_otp_logging():
     log, uid = make()
     log.log_otp(uid, ok=False, kind="HOTP")
     assert log.recent()[0]["event"] == "OTP_FAIL"
+
+def test_log_attempt_from_vault_hook():
+    log, _ = make()
+    log.log_attempt("abcdef123456", "face", False, "face not recognised")
+    log.log_attempt("abcdef123456", "password", True, "")
+    rows = log.recent()
+    assert rows[0]["event"] == "ATTEMPT_OK"
+    assert rows[1]["event"] == "ATTEMPT_FAIL"
+    assert "face not recognised" in rows[1]["detail"]
+    assert "abcdef12" in rows[1]["detail"]
+
+def test_module_level_log_attempt_hook(monkeypatch):
+    import storage.logs as logs_module
+    from storage.db import Database
+    from storage.logs import Logger
+
+    logger = Logger(Database(":memory:"))
+    monkeypatch.setattr(logs_module, "_default_logger", logger)
+    logs_module.log_attempt("abcdef123456", "face", False, "face not recognised")
+    rows = logger.recent()
+    assert rows[0]["event"] == "ATTEMPT_FAIL"
+    assert "face not recognised" in rows[0]["detail"]
+
+def test_log_attempt_shows_folder_name():
+    log, _ = make()
+    log.log_attempt(r"c:\users\someone\vault_test", "face", True, "")
+    assert "vault_test" in log.recent()[0]["detail"]

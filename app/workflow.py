@@ -194,7 +194,8 @@ class Workflow:
         except WrongKeyError:
             self._fail(uid, "wrong key for this file")
         self.log.log_unlock_ok(uid, Path(locked_path).name)
-        return out
+        return out
+
 
     # ---------- open / close / restore (used by the app) ----------
     def open_locked(self, username: str, locked_path) -> OpenedItem:

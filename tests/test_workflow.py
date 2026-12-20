@@ -119,3 +119,130 @@ def test_unknown_user(tmp_path):
     wf, db, face, live, f = setup(tmp_path)
     with pytest.raises(AuthError):
         wf.unlock("nobody", f, tmp_path / "x.pdf")
+
+
+# ---------- added: folders, and the real face_key backend ----------
+def test_lock_and_unlock_folder(tmp_path):
+    wf, db, face, live, f = setup(tmp_path)
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    (folder / "1.jpg").write_bytes(b"jpg")
+    locked = wf.lock("alice", folder, delete_original=True)
+    assert not folder.exists()
+    out = wf.unlock("alice", locked, tmp_path / "restored")
+    assert (out / "1.jpg").read_bytes() == b"jpg"
+
+
+def test_workflow_with_real_face_key(tmp_path, rng):
+    from face import face_key
+    from tests.helpers import frames_of, new_person
+    me, stranger = new_person(rng), new_person(rng)
+    current = {"emb": frames_of(me, rng, 10)}
+    backend = FaceBackend(lambda: current["emb"], lambda: True,
+                          face_key.enroll_key, face_key.reproduce_key)
+    wf = Workflow(Database(":memory:"), backend)
+    wf.register("sammu")
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"hi")
+    current["emb"] = frames_of(me, rng, 5)
+    locked = wf.lock("sammu", f)
+    current["emb"] = frames_of(stranger, rng, 5)
+    with pytest.raises(AuthError):
+        wf.unlock("sammu", locked, tmp_path / "b.txt")
+    current["emb"] = frames_of(me, rng, 5)
+    assert wf.unlock("sammu", locked, tmp_path / "b.txt").read_bytes() == b"hi"
+
+
+# ---------- added: one-time backup codes ----------
+def test_backup_code_unlocks_once(tmp_path):
+    wf, db, face, live, f = setup(tmp_path)
+    codes = wf.last_backup_codes
+    assert len(codes) == 8 and wf.codes_left("alice") == 8
+    locked = wf.lock("alice", f)
+    face["emb"] = B                                   # face no longer works
+    out = wf.unlock_with_code("alice", codes[0].lower(), locked, tmp_path / "r1.pdf")
+    assert out.read_bytes() == b"secret"
+    assert wf.codes_left("alice") == 7
+    with pytest.raises(AuthError):                    # same code again
+        wf.unlock_with_code("alice", codes[0], locked, tmp_path / "r2.pdf")
+    wf.unlock_with_code("alice", codes[1], locked, tmp_path / "r3.pdf")
+
+
+def test_wrong_code_counts_towards_lockout(tmp_path):
+    wf, db, face, live, f = setup(tmp_path)
+    locked = wf.lock("alice", f)
+    for _ in range(3):
+        with pytest.raises(AuthError):
+            wf.unlock_with_code("alice", "AAAA-BBBB-CCCC", locked, tmp_path / "x.pdf")
+    with pytest.raises(LockedOutError):
+        wf.unlock_with_code("alice", wf.last_backup_codes[0], locked, tmp_path / "x.pdf")
+
+
+def test_backup_code_unlocks_folder(tmp_path):
+    wf, db, face, live, f = setup(tmp_path)
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "a.txt").write_text("a")
+    locked = wf.lock("alice", folder, delete_original=True)
+    out = wf.unlock_with_code("alice", wf.last_backup_codes[2], locked, tmp_path)
+    assert (out / "a.txt").read_text() == "a"
+
+
+def test_new_backup_codes_replace_old(tmp_path):
+    wf, db, face, live, f = setup(tmp_path)
+    old = wf.last_backup_codes
+    locked = wf.lock("alice", f)
+    new = wf.new_backup_codes("alice")
+    with pytest.raises(AuthError):
+        wf.unlock_with_code("alice", old[0], locked, tmp_path / "x.pdf")
+    wf.unlock_with_code("alice", new[0], locked, tmp_path / "y.pdf")
+
+
+def test_codes_never_stored_in_plain(tmp_path):
+    wf, db, face, live, f = setup(tmp_path)
+    dump = "\n".join(db._conn.iterdump())
+    for code in wf.last_backup_codes:
+        assert code not in dump
+
+
+# ---------- added: open a private copy, close it again, restore ----------
+def test_open_edit_close_relocks_with_changes(tmp_path, monkeypatch):
+    import app.workflow as w
+    monkeypatch.setattr(w, "OPEN_DIR", tmp_path / "open")
+    wf, db, face, live, f = setup(tmp_path)
+    locked = wf.lock("alice", f, delete_original=True)
+    item = wf.open_locked("alice", locked)
+    assert item.opened_path.read_bytes() == b"secret"
+    assert locked.exists()                               # still locked on the desktop
+    item.opened_path.write_bytes(b"edited")
+    wf.close_opened(item)
+    assert not item.work_dir.exists()                    # private copy wiped
+    assert b"edited" not in locked.read_bytes()
+    item2 = wf.open_locked("alice", locked)
+    assert item2.opened_path.read_bytes() == b"edited"
+    wf.close_opened(item2, save=False)
+
+
+def test_open_folder_and_stranger_cannot_open(tmp_path, monkeypatch):
+    import app.workflow as w
+    monkeypatch.setattr(w, "OPEN_DIR", tmp_path / "open")
+    wf, db, face, live, f = setup(tmp_path)
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "a.txt").write_text("a")
+    locked = wf.lock("alice", folder, delete_original=True)
+    item = wf.open_locked("alice", locked)
+    assert (item.opened_path / "a.txt").read_text() == "a"
+    wf.close_opened(item)
+    face["emb"] = B
+    with pytest.raises(AuthError):
+        wf.open_locked("alice", locked)
+    assert list((tmp_path / "open").iterdir()) == []      # nothing left behind
+
+
+def test_restore_removes_locked_file_and_entry(tmp_path):
+    wf, db, face, live, f = setup(tmp_path)
+    locked = wf.lock("alice", f, delete_original=True)
+    out = wf.restore("alice", locked, f)
+    assert out.read_bytes() == b"secret" and not locked.exists()
+    assert db.list_locked_files(db.get_user("alice")["id"]) == []

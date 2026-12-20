@@ -1,0 +1,3 @@
+condition,genuine_attempts,mean_score,template_FRR_%,fuzzy_key_success_%
+bright,4,0.871,0.0,75.0
+dim,4,0.625,0.0,0.0

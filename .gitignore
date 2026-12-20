@@ -1,3 +1,7 @@
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
 # Python
 __pycache__/
 *.py[cod]
@@ -9,6 +13,8 @@ venv/
 models/
 *.db
 *.key
+*.locked
+requirements-mine.txt
 
 # PyInstaller output
 build/

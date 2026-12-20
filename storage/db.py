@@ -4,6 +4,7 @@ Stores only non-secret / public material:
   - fuzzy-extractor helper data + salt + key-check hash
   - OTP secrets (HOTP/TOTP)
   - locked-file metadata
+  - one-time backup codes (only salt + wrapped key, never the code itself)
   - audit log
 NEVER stores: raw face images, raw embeddings, or the derived key.
 """
@@ -58,6 +59,14 @@ CREATE TABLE IF NOT EXISTS locked_files (
     locked_path   TEXT NOT NULL,
     nonce         BLOB,
     created_at    REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS backup_codes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    salt        BLOB NOT NULL,      -- scrypt salt
+    wrapped_key BLOB NOT NULL,      -- the user's key, encrypted with a key made from the code
+    used        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -207,6 +216,47 @@ class Database:
             (user_id,),
         ).fetchall()
 
+    def find_locked_file(self, locked_path: str) -> Optional[sqlite3.Row]:
+        """The row for a locked file, matched by its full path (case-insensitive on Windows)."""
+        target = str(Path(locked_path).resolve()).lower()
+        for row in self._conn.execute("SELECT * FROM locked_files"):
+            if str(Path(row["locked_path"]).resolve()).lower() == target:
+                return row
+        return None
+
+    def remove_locked_file(self, locked_path: str) -> None:
+        row = self.find_locked_file(locked_path)
+        if row is not None:
+            with self._tx() as c:
+                c.execute("DELETE FROM locked_files WHERE id = ?", (row["id"],))
+
+    def list_users(self):
+        return [r["username"] for r in self._conn.execute(
+            "SELECT username FROM users ORDER BY username")]
+
+    def get_user_by_id(self, user_id: int) -> Optional[sqlite3.Row]:
+        return self._conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+    # ---------- one-time backup codes ----------
+    def replace_backup_codes(self, user_id: int, rows) -> None:
+        """rows: list of (salt, wrapped_key). Old codes are deleted."""
+        with self._tx() as c:
+            c.execute("DELETE FROM backup_codes WHERE user_id = ?", (user_id,))
+            c.executemany(
+                "INSERT INTO backup_codes (user_id, salt, wrapped_key) VALUES (?, ?, ?)",
+                [(user_id, salt, wrapped) for salt, wrapped in rows],
+            )
+
+    def unused_backup_codes(self, user_id: int):
+        return self._conn.execute(
+            "SELECT * FROM backup_codes WHERE user_id = ? AND used = 0", (user_id,)
+        ).fetchall()
+
+    def mark_backup_code_used(self, code_id: int) -> None:
+        # the wrapped key is wiped too, so a used code can never work again
+        with self._tx() as c:
+            c.execute("UPDATE backup_codes SET used = 1, wrapped_key = x'' WHERE id = ?",
+                      (code_id,))
 
         # ---------- vault records (used by vault.py, see docs/interfaces.md) ----------
     def save_record(self, folder_id: str, record: dict) -> None:

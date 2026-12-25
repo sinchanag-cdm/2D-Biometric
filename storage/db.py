@@ -100,6 +100,37 @@ class Database:
                 "ALTER TABLE otp_secrets ADD COLUMN last_step INTEGER NOT NULL DEFAULT -1")
             self._conn.commit()
 
+        self._migrate_audit_log()
+
+    def _migrate_audit_log(self) -> None:
+        """Non-destructive migration: add snapshot/status columns and backfill missing NULLs."""
+        with self._tx() as c:
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(audit_log)")}
+            if "username" not in cols:
+                c.execute("ALTER TABLE audit_log ADD COLUMN username TEXT")
+            if "status" not in cols:
+                c.execute("ALTER TABLE audit_log ADD COLUMN status TEXT")
+            if "detail_json" not in cols:
+                c.execute("ALTER TABLE audit_log ADD COLUMN detail_json TEXT")
+
+            c.execute(
+                """UPDATE audit_log
+                   SET username = (SELECT u.username FROM users u WHERE u.id = audit_log.user_id)
+                   WHERE username IS NULL AND user_id IS NOT NULL"""
+            )
+            c.execute(
+                """UPDATE audit_log
+                   SET status = CASE
+                       WHEN event IN (
+                           'UNLOCK_FAIL', 'UNLOCK_DENIED', 'LIVENESS_FAIL', 'LOCKED_OUT',
+                           'OTP_FAIL', 'ATTEMPT_FAIL', 'FACE_NOT_DETECTED', 'LOCK_FAIL',
+                           'AUTH_FAIL', 'APP_ERROR', 'ADMIN_ACCESS_FAIL', 'REGISTER_FAIL'
+                       ) THEN 'Failed'
+                       ELSE 'Success'
+                   END
+                   WHERE status IS NULL"""
+            )
+
     @contextmanager
     def _tx(self):
         with self._lock:
@@ -145,6 +176,12 @@ class Database:
         return self._conn.execute(
             "SELECT * FROM face_templates WHERE user_id = ?", (user_id,)
         ).fetchone()
+
+    def list_templates(self):
+        with self._lock:
+            return self._conn.execute(
+                "SELECT user_id, helper_data, salt, key_check FROM face_templates ORDER BY user_id ASC"
+            ).fetchall()
 
     # ---------- OTP secrets ----------
     def save_otp_secret(self, user_id: int, kind: str, secret: str) -> None:
@@ -207,6 +244,13 @@ class Database:
             (user_id,),
         ).fetchall()
 
+    def remove_locked_file(self, user_id: int, locked_path: str) -> None:
+        with self._tx() as c:
+            c.execute(
+                "DELETE FROM locked_files WHERE user_id = ? AND locked_path = ?",
+                (user_id, str(locked_path)),
+            )
+
 
         # ---------- vault records (used by vault.py, see docs/interfaces.md) ----------
     def save_record(self, folder_id: str, record: dict) -> None:
@@ -234,23 +278,138 @@ class Database:
         return _Counters(self, folder_id)
 
     # ---------- audit log (logs.py can wrap these) ----------
+    def list_users(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, username, created_at FROM users ORDER BY username COLLATE NOCASE ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def log_event(self, event: str, user_id: Optional[int] = None,
-                  detail: Optional[str] = None) -> None:
+                  detail: Optional[str] = None, *,
+                  username: Optional[str] = None,
+                  status: Optional[str] = None,
+                  detail_json: Optional[str] = None,
+                  ts: Optional[float] = None) -> None:
+        fail_events = {
+            "UNLOCK_FAIL", "UNLOCK_DENIED", "LIVENESS_FAIL", "LOCKED_OUT",
+            "OTP_FAIL", "ATTEMPT_FAIL", "FACE_NOT_DETECTED", "LOCK_FAIL",
+            "AUTH_FAIL", "APP_ERROR", "ADMIN_ACCESS_FAIL", "REGISTER_FAIL",
+        }
+        resolved_status = status or ("Failed" if event in fail_events else "Success")
+        event_ts = time.time() if ts is None else float(ts)
         with self._tx() as c:
+            resolved_user = username
+            if resolved_user is None and user_id is not None:
+                row = c.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+                if row is not None:
+                    resolved_user = row["username"]
             c.execute(
-                "INSERT INTO audit_log (user_id, event, detail, ts) VALUES (?, ?, ?, ?)",
-                (user_id, event, detail, time.time()),
+                """INSERT INTO audit_log (user_id, username, event, detail, status, detail_json, ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (user_id, resolved_user, event, detail, resolved_status, detail_json, event_ts),
             )
 
-    def get_logs(self, limit: int = 100):
-        return self._conn.execute(
-            """SELECT a.id, a.ts, a.user_id, u.username, a.event, a.detail
-               FROM audit_log a
-               LEFT JOIN users u ON u.id = a.user_id
-               ORDER BY a.ts DESC, a.id DESC
-               LIMIT ?""",
-            (limit,),
-        ).fetchall()
+    def get_logs(self, limit: int = 100, user_id: Optional[int] = None):
+        with self._lock:
+            if user_id is not None:
+                return self._conn.execute(
+                    """SELECT a.id, a.ts, a.user_id, COALESCE(u.username, a.username) AS username,
+                              a.event, a.detail, a.status, a.detail_json
+                       FROM audit_log a
+                       LEFT JOIN users u ON u.id = a.user_id
+                       WHERE a.user_id = ?
+                       ORDER BY a.ts DESC, a.id DESC
+                       LIMIT ?""",
+                    (user_id, limit),
+                ).fetchall()
+            return self._conn.execute(
+                """SELECT a.id, a.ts, a.user_id, COALESCE(u.username, a.username) AS username,
+                          a.event, a.detail, a.status, a.detail_json
+                   FROM audit_log a
+                   LEFT JOIN users u ON u.id = a.user_id
+                   ORDER BY a.ts DESC, a.id DESC
+                   LIMIT ?""",
+                (limit,),
+            ).fetchall()
+
+    def query_audit_logs(
+        self,
+        *,
+        user_id: Optional[int] = None,
+        status: Optional[str] = None,
+        event: Optional[str] = None,
+        search: Optional[str] = None,
+        since_ts: Optional[float] = None,
+        limit: int = 500,
+    ):
+        clauses = []
+        params = []
+        if user_id is not None:
+            clauses.append("a.user_id = ?")
+            params.append(int(user_id))
+        if status in ("Success", "Failed"):
+            clauses.append("a.status = ?")
+            params.append(status)
+        if event:
+            clauses.append("a.event = ?")
+            params.append(event)
+        if since_ts is not None:
+            clauses.append("a.ts >= ?")
+            params.append(float(since_ts))
+        if search:
+            q = f"%{search.strip()}%"
+            clauses.append(
+                "(COALESCE(u.username, a.username, '') LIKE ? OR CAST(COALESCE(a.user_id, '') AS TEXT) LIKE ? "
+                "OR a.event LIKE ? OR COALESCE(a.detail, '') LIKE ?)"
+            )
+            params.extend([q, q, q, q])
+
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = (
+            "SELECT a.id, a.ts, a.user_id, COALESCE(u.username, a.username) AS username, "
+            "a.event, a.detail, a.status, a.detail_json "
+            "FROM audit_log a LEFT JOIN users u ON u.id = a.user_id "
+            f"{where_sql} ORDER BY a.ts DESC, a.id DESC LIMIT ?"
+        )
+        params.append(int(limit))
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
+
+    def audit_summary(self, *, user_id: Optional[int] = None) -> dict:
+        auth_ok_events = "('AUTH_OK', 'UNLOCK_OK', 'OTP_OK', 'ATTEMPT_OK')"
+        auth_fail_events = (
+            "('AUTH_FAIL', 'UNLOCK_FAIL', 'UNLOCK_DENIED', 'LIVENESS_FAIL', "
+            "'FACE_NOT_DETECTED', 'LOCKED_OUT', 'OTP_FAIL', 'ATTEMPT_FAIL')"
+        )
+        with self._lock:
+            total_users = self._conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            if user_id is not None:
+                total_act = self._conn.execute(
+                    "SELECT COUNT(*) FROM audit_log WHERE user_id = ?", (user_id,)
+                ).fetchone()[0]
+                auth_ok = self._conn.execute(
+                    f"SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND event IN {auth_ok_events}",
+                    (user_id,),
+                ).fetchone()[0]
+                auth_fail = self._conn.execute(
+                    f"SELECT COUNT(*) FROM audit_log WHERE user_id = ? AND event IN {auth_fail_events}",
+                    (user_id,),
+                ).fetchone()[0]
+            else:
+                total_act = self._conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0]
+                auth_ok = self._conn.execute(
+                    f"SELECT COUNT(*) FROM audit_log WHERE event IN {auth_ok_events}"
+                ).fetchone()[0]
+                auth_fail = self._conn.execute(
+                    f"SELECT COUNT(*) FROM audit_log WHERE event IN {auth_fail_events}"
+                ).fetchone()[0]
+        return {
+            "total_users": int(total_users),
+            "total_activities": int(total_act),
+            "auth_success": int(auth_ok),
+            "auth_failed": int(auth_fail),
+        }
 
 class _Counters:
     """Failed-attempt counters, saved so a lockout survives a restart."""

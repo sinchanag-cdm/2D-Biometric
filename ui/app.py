@@ -51,9 +51,20 @@ def build_real_backend() -> FaceBackend:
 
 
 @st.cache_resource
+def start_real_warmup() -> bool:
+    """Cached background warm-up triggered once when real-face mode starts."""
+    from app.face_backend import start_warmup_async
+
+    start_warmup_async()
+    return True
+
+
+@st.cache_resource
 def get_workflow(real: bool) -> Workflow:
     path = REAL_DB_PATH if real else DB_PATH
     Path(path).parent.mkdir(parents=True, exist_ok=True)
+    if real:
+        start_real_warmup()
     backend = build_real_backend() if real else build_backend()
     return Workflow(Database(path), backend)
 
@@ -65,10 +76,7 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
 
-    # Apply chosen theme before rendering any elements
-    if "_fv_theme" not in st.session_state:
-        st.session_state["_fv_theme"] = "dark"
-    theme.apply(st.session_state["_fv_theme"])
+    theme.apply("light")
     theme.sidebar_brand()
 
     # Imported lazily so each screen stays a thin module
@@ -81,21 +89,36 @@ def main() -> None:
         register_screen,
     )
 
-    pages = {
-        "Home": home_screen.render,
-        "Register": register_screen.render,
-        "Face Auth": auth_screen.render,
-        "Lock / Unlock": lock_screen.render,
-        "Key Generator": generator_screen.render,
-        "Logs": log_screen.render,
-    }
+    nav_items = [
+        ("Home", "home", ":material/home:", home_screen.render),
+        ("Register", "register", ":material/person_add:", register_screen.render),
+        ("Face Auth", "face_auth", ":material/face:", auth_screen.render),
+        ("Lock / Unlock", "lock_unlock", ":material/lock:", lock_screen.render),
+        ("Key Generator", "key_generator", ":material/key:", generator_screen.render),
+        ("Logs", "logs", ":material/receipt_long:", log_screen.render),
+    ]
+    pages = {label: fn for label, _, _, fn in nav_items}
 
     # Support programmatic navigation from quick-action buttons
     pending_nav = st.session_state.pop("_fv_nav_target", None)
     if pending_nav in pages:
         st.session_state["_fv_nav"] = pending_nav
 
-    choice = st.sidebar.radio("Navigation", list(pages), key="_fv_nav")
+    current = st.session_state.get("_fv_nav", "Home")
+    if current not in pages:
+        current = "Home"
+        st.session_state["_fv_nav"] = current
+
+    nav_box = st.sidebar.container(key="fv_sidebar_nav")
+    for label, slug, icon, _ in nav_items:
+        is_active = label == current
+        btn_key = f"fv_nav_active_{slug}" if is_active else f"fv_nav_{slug}"
+        if nav_box.button(label, key=btn_key, icon=icon, width="stretch"):
+            if label != current:
+                st.session_state["_fv_nav"] = label
+                st.rerun()
+
+    choice = st.session_state.get("_fv_nav", "Home")
 
     st.sidebar.divider()
     st.sidebar.caption("Verification pipeline")
@@ -103,19 +126,6 @@ def main() -> None:
     if not use_real:
         st.sidebar.checkbox("Stub: liveness passes", value=True, key="stub_liveness")
         st.sidebar.checkbox("Stub: face matches", value=True, key="stub_match")
-
-    st.sidebar.divider()
-    theme_choice = st.sidebar.segmented_control(
-        "Appearance",
-        options=["Dark", "Light"],
-        default="Dark" if st.session_state["_fv_theme"] == "dark" else "Light",
-        key="_fv_theme_ctrl",
-    )
-    if theme_choice:
-        desired = theme_choice.lower()
-        if desired != st.session_state["_fv_theme"]:
-            st.session_state["_fv_theme"] = desired
-            st.rerun()
 
     try:
         wf = get_workflow(use_real)

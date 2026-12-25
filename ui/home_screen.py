@@ -7,14 +7,25 @@ from ui import state, theme
 
 _EVENT_LABELS = {
     "REGISTER": ("Enrolled", "info"),
-    "LOCK_FILE": ("File Locked", "info"),
-    "UNLOCK_OK": ("Unlocked", "ok"),
+    "REGISTER_FAIL": ("Enroll Failed", "err"),
+    "REENROL": ("Re-enrolled", "info"),
+    "AUTH_START": ("Auth Started", "info"),
     "AUTH_OK": ("Face Verified", "ok"),
-    "UNLOCK_FAIL": ("Auth Failed", "err"),
+    "AUTH_FAIL": ("Auth Failed", "err"),
+    "FACE_NOT_DETECTED": ("No Face", "warn"),
+    "LIVENESS_OK": ("Liveness OK", "ok"),
     "LIVENESS_FAIL": ("Liveness Failed", "warn"),
+    "LOCK_REQUEST": ("Lock Requested", "info"),
+    "LOCK_FILE": ("File Locked", "info"),
+    "LOCK_FAIL": ("Lock Failed", "err"),
+    "UNLOCK_REQUEST": ("Unlock Requested", "info"),
+    "UNLOCK_OK": ("Unlocked", "ok"),
+    "UNLOCK_DENIED": ("Unlock Denied", "err"),
+    "UNLOCK_FAIL": ("Unlock Failed", "err"),
     "LOCKED_OUT": ("Locked Out", "err"),
     "OTP_OK": ("OTP Verified", "ok"),
     "OTP_FAIL": ("OTP Failed", "err"),
+    "APP_ERROR": ("App Error", "err"),
 }
 
 
@@ -29,12 +40,15 @@ def render(wf) -> None:
     users = state.list_registered_users(wf)
     locked_count = len(state.user_locked_entries(wf, active)) if active else 0
 
+    active_row = wf.db.get_user(active) if active else None
+    active_uid = active_row["id"] if active_row is not None else None
     try:
-        recent_rows = wf.log.recent(25)
+        recent_rows = wf.log.query_logs(viewer_user_id=active_uid, scope="mine", limit=5)
+        summary = wf.log.get_summary(viewer_user_id=active_uid, scope="mine")
+        ok_count = summary["auth_success"]
     except Exception:
         recent_rows = []
-
-    ok_count = sum(1 for r in recent_rows if r.get("event") in ("UNLOCK_OK", "AUTH_OK", "LOCK_FILE", "REGISTER"))
+        ok_count = 0
 
     theme.metric_row(
         [

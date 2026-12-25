@@ -143,16 +143,33 @@ def _stage_runtime() -> dict:
     return rt
 
 
-def mount_camera_stage(container=None) -> None:
-    """Create centered placeholders inside `container` (or current layout) for live frames."""
-    host = container if container is not None else st
-    _, center, _ = host.columns([1, 6, 1])
-    with center:
-        st.session_state["_cam_chips"] = st.empty()
-        st.session_state["_cam_banner"] = st.empty()
-        st.session_state["_cam_img"] = st.empty()
-        st.session_state["_cam_prog"] = st.empty()
-        st.session_state["_cam_hint"] = st.empty()
+def mount_camera_stage(container=None, *, modal: bool = False, preview_container=None, info_container=None) -> None:
+    """Create placeholders for live frames (centered stack, or 2-column modal)."""
+    if preview_container is not None and info_container is not None:
+        st.session_state["_cam_img"] = preview_container.empty()
+        st.session_state["_cam_chips"] = info_container.empty()
+        st.session_state["_cam_banner"] = info_container.empty()
+        st.session_state["_cam_prog"] = info_container.empty()
+        st.session_state["_cam_hint"] = info_container.empty()
+        is_modal = True
+    elif modal:
+        host = container if container is not None else st
+        st.session_state["_cam_chips"] = host.empty()
+        st.session_state["_cam_banner"] = host.empty()
+        st.session_state["_cam_img"] = host.empty()
+        st.session_state["_cam_prog"] = host.empty()
+        st.session_state["_cam_hint"] = host.empty()
+        is_modal = True
+    else:
+        host = container if container is not None else st
+        _, center, _ = host.columns([1, 6, 1])
+        with center:
+            st.session_state["_cam_chips"] = st.empty()
+            st.session_state["_cam_banner"] = st.empty()
+            st.session_state["_cam_img"] = st.empty()
+            st.session_state["_cam_prog"] = st.empty()
+            st.session_state["_cam_hint"] = st.empty()
+        is_modal = False
 
     rt = _stage_runtime()
     rt.clear()
@@ -168,8 +185,21 @@ def mount_camera_stage(container=None) -> None:
             "last_analyze_ts": 0.0,
             "cached_hint": None,
             "cached_tone": "info",
+            "modal_mode": is_modal,
         }
     )
+
+
+def release_camera(wf) -> None:
+    """Release any open webcam handle on cancel, dismiss, or completion."""
+    try:
+        fn = getattr(wf.backend, "get_embedding", None)
+        owner = getattr(fn, "__self__", None)
+        if owner is not None and callable(getattr(owner, "close", None)):
+            owner.close()
+    except Exception:
+        pass
+    clear_camera_stage()
 
 
 def clear_camera_stage() -> None:
@@ -203,7 +233,7 @@ def _render_banner_html(parsed: Dict[str, Any]) -> str:
     )
 
 
-def on_camera_frame(frame, text: str) -> None:
+def on_camera_frame(frame, text: str, reason: Optional[str] = None) -> None:
     """Callback passed to CameraSession(on_frame=...). Throttled for CPU-only laptops."""
     rt = _stage_runtime()
     now = time.monotonic()
@@ -214,7 +244,6 @@ def on_camera_frame(frame, text: str) -> None:
 
     parsed = parse_camera_message(text)
     stage = parsed["stage"]
-    chip_stage = "verifying" if stage == "verifying" else ("liveness" if stage == "liveness" else ("verifying" if stage == "capturing" and parsed.get("captured") else "looking"))
     # Map cleanly to the 4-chip pipeline: looking -> liveness -> verifying -> result
     if stage in ("looking", "liveness", "verifying"):
         chip_key = stage
@@ -224,7 +253,16 @@ def on_camera_frame(frame, text: str) -> None:
     chips_ph = st.session_state.get("_cam_chips")
     if chips_ph is not None and rt.get("last_chips") != chip_key:
         rt["last_chips"] = chip_key
-        chips_ph.markdown(theme.status_chips(chip_key), unsafe_allow_html=True)
+        if rt.get("modal_mode"):
+            step_num = {"looking": 1, "liveness": 1, "capturing": 2, "verifying": 3}.get(stage, 1)
+            step_name = {
+                1: "Step 1 of 3 · Liveness Challenge",
+                2: "Step 2 of 3 · Face Capture",
+                3: "Step 3 of 3 · Identity Verification",
+            }[step_num]
+            chips_ph.markdown(f'<div class="fv-modal-step">{step_name}</div>', unsafe_allow_html=True)
+        else:
+            chips_ph.markdown(theme.status_chips(chip_key), unsafe_allow_html=True)
 
     banner_ph = st.session_state.get("_cam_banner")
     banner_sig = (parsed["stage"], parsed["headline"], parsed["seconds_left"])
@@ -251,7 +289,7 @@ def on_camera_frame(frame, text: str) -> None:
             rt["last_prog"] = None
             prog_ph.empty()
 
-    # Stall detection & quality hint ONLY when capture stalls >= 0.8s
+    # Stall detection & quality hint using the reason passed from CameraSession (no duplicate analyze_frame)
     hint_msg = ""
     hint_tone = "info"
     if stage == "capturing" and parsed["captured"] is not None:
@@ -265,16 +303,10 @@ def on_camera_frame(frame, text: str) -> None:
             hint_tone = "ok"
         else:
             stalled_for = now - rt.get("last_crop_ts", now)
-            if frame is not None and stalled_for >= 0.8 and now - rt.get("last_analyze_ts", 0.0) >= 0.8:
-                rt["last_analyze_ts"] = now
-                try:
-                    from face.detect import analyze_frame
-                    res = analyze_frame(frame)
-                    msg, tone = friendly_quality_hint(res.get("reason", "no_face"))
-                    rt["cached_hint"] = msg
-                    rt["cached_tone"] = tone
-                except Exception:
-                    pass
+            if stalled_for >= 0.8 and reason:
+                msg, tone = friendly_quality_hint(reason)
+                rt["cached_hint"] = msg
+                rt["cached_tone"] = tone
             if rt.get("cached_hint"):
                 hint_msg = rt["cached_hint"]
                 hint_tone = rt.get("cached_tone", "warn")
@@ -300,3 +332,60 @@ def on_camera_frame(frame, text: str) -> None:
     if img_ph is not None and frame is not None:
         view = annotate_preview(frame, stage=stage, tone=hint_tone)
         img_ph.image(view, channels="BGR", width="stretch")
+
+
+def run_webcam_dialog(title: str, wf, action_fn, on_success, on_cancel=None, *, modal_key: str = "_fv_modal") -> None:
+    """Show a centered Light-theme webcam modal for Register, Lock, or Unlock."""
+    def _handle_dismiss(rerun: bool = False) -> None:
+        release_camera(wf)
+        st.session_state.pop(modal_key, None)
+        st.session_state.pop("_fv_modal_run", None)
+        st.session_state.pop("_fv_modal_err", None)
+        if callable(on_cancel):
+            on_cancel()
+        if rerun:
+            st.rerun()
+
+    @st.dialog(title, width="medium", position="center", on_dismiss=lambda: _handle_dismiss(rerun=False))
+    def _dialog():
+        cam_col, info_col = st.columns([1.15, 1], gap="medium")
+        if st.session_state.pop("_fv_modal_run", False):
+            st.session_state.pop("_fv_modal_err", None)
+            mount_camera_stage(preview_container=cam_col, info_container=info_col)
+            try:
+                res = action_fn()
+            except Exception as exc:
+                release_camera(wf)
+                st.session_state["_fv_modal_err"] = exc
+            else:
+                release_camera(wf)
+                st.session_state.pop(modal_key, None)
+                st.session_state.pop("_fv_modal_err", None)
+                on_success(res)
+                st.rerun()
+
+        with info_col:
+            err = st.session_state.get("_fv_modal_err")
+            if err is not None:
+                st.markdown('<div class="fv-modal-step">Step 1 of 3 · Stopped</div>', unsafe_allow_html=True)
+                from ui import state
+                headline, tip = state.friendly_error(str(err))
+                theme.card_error(headline, str(err), tip)
+            elif not st.session_state.get("_cam_rt"):
+                st.markdown('<div class="fv-modal-step">Step 1 of 3 · Ready</div>', unsafe_allow_html=True)
+                theme.card_info("Camera ready", "Click Retry to start a fresh liveness and face scan.")
+
+            c1, c2 = st.columns(2)
+            if c1.button("Cancel", width="stretch", key="fv_modal_cancel"):
+                _handle_dismiss(rerun=True)
+            if c2.button("Retry", type="primary", width="stretch", key="fv_modal_retry"):
+                st.session_state.pop("_fv_modal_err", None)
+                _stage_runtime().clear()
+                st.session_state["_fv_modal_run"] = True
+                st.rerun()
+
+        with cam_col:
+            if st.session_state.get("_fv_modal_err") is not None:
+                theme.card_info("Camera standby", "Webcam released. Click Retry to scan again.")
+
+    _dialog()

@@ -43,67 +43,122 @@ def _run_vault_action(action, fail_prefix: str):
         camera_stage.clear_camera_stage()
 
 
+def _log_ui_error(wf, user: str, detail: str) -> None:
+    try:
+        row = wf.db.get_user(user) if user else None
+        uid = row["id"] if row is not None else None
+        wf.log.log_app_error(uid, detail, username=user or None)
+    except Exception:
+        pass
+
+
 def _do_lock(wf, user: str, path: str | Path, delete_original: bool) -> None:
-    src = Path(path)
-    result, err = _run_vault_action(
-        lambda: wf.lock(user, src, None, delete_original=delete_original),
-        "Could not lock file",
-    )
-    if err:
-        headline, tip = state.friendly_error(err)
-        st.session_state["_lock_last_err"] = {
-            "action": "lock",
-            "user": user,
-            "path": str(src),
-            "delete_original": delete_original,
-            "headline": headline,
-            "detail": err,
-            "tip": tip,
-        }
-    else:
-        st.session_state.pop("_lock_last_err", None)
-        state.add_locked_entry(user, src, result)
-        state.flash(
-            "ok",
-            f"Locked {src.name}",
-            f"Saved as {Path(result).name} in {Path(result).parent}",
-        )
-    st.rerun()
+    st.session_state.pop("_fv_modal_err", None)
+    st.session_state["_fv_modal"] = {
+        "action": "lock",
+        "user": user,
+        "path": str(path),
+        "delete_original": delete_original,
+    }
+    st.session_state["_fv_modal_run"] = True
 
 
 def _do_unlock(wf, user: str, locked: Path, out: Path, open_after: bool, listed: str | None = None) -> None:
-    result, err = _run_vault_action(
-        lambda: wf.unlock(user, str(locked), str(out)),
-        "Could not unlock file",
-    )
-    if err:
-        headline, tip = state.friendly_error(err)
-        st.session_state["_lock_last_err"] = {
-            "action": "unlock",
-            "user": user,
-            "locked": str(locked),
-            "out": str(out),
-            "open_after": open_after,
-            "listed": listed,
-            "headline": headline,
-            "detail": err,
-            "tip": tip,
-        }
-    else:
-        st.session_state.pop("_lock_last_err", None)
-        if listed:
-            state.remove_locked_entry(listed)
-        state.flash(
-            "ok",
-            f"Unlocked {Path(result).name}",
-            f"Restored to {Path(result).parent}",
-        )
-        if open_after:
-            try:
-                os.startfile(str(result))
-            except Exception:
-                pass
-    st.rerun()
+    st.session_state.pop("_fv_modal_err", None)
+    st.session_state["_fv_modal"] = {
+        "action": "unlock",
+        "user": user,
+        "locked": str(locked),
+        "out": str(out),
+        "open_after": open_after,
+        "listed": listed,
+    }
+    st.session_state["_fv_modal_run"] = True
+
+
+def _open_vault_modal(wf, modal_cfg: dict) -> None:
+    action = modal_cfg.get("action")
+    user = modal_cfg["user"]
+
+    if action == "lock":
+        src = Path(modal_cfg["path"])
+        delete_original = bool(modal_cfg["delete_original"])
+
+        def _act():
+            spinner_msg = (
+                "Camera active — complete the liveness check, then look straight ahead..."
+                if state.is_real_mode()
+                else "Running simulated face verification..."
+            )
+            with st.spinner(spinner_msg):
+                return wf.lock(user, src, None, delete_original=delete_original)
+
+        def _ok(result):
+            st.session_state.pop("_lock_last_err", None)
+            state.add_locked_entry(user, src, result)
+            state.flash(
+                "ok",
+                f"Locked {src.name}",
+                f"Saved as {Path(result).name} in {Path(result).parent}",
+            )
+
+        def _cancel():
+            st.session_state["_lock_last_err"] = {
+                "action": "lock",
+                "user": user,
+                "path": str(src),
+                "delete_original": delete_original,
+                "headline": "Lock cancelled — File was NOT locked",
+                "detail": "Camera closed before locking completed. File was NOT locked and your original file is untouched.",
+                "tip": "Click Try Again when ready.",
+            }
+
+        camera_stage.run_webcam_dialog(f"Lock File — {src.name}", wf, _act, _ok, _cancel)
+        return
+
+    if action == "unlock":
+        locked = Path(modal_cfg["locked"])
+        out = Path(modal_cfg["out"])
+        open_after = bool(modal_cfg["open_after"])
+        listed = modal_cfg.get("listed")
+
+        def _act():
+            spinner_msg = (
+                "Camera active — complete the liveness check, then look straight ahead..."
+                if state.is_real_mode()
+                else "Running simulated face verification..."
+            )
+            with st.spinner(spinner_msg):
+                return wf.unlock(user, str(locked), str(out))
+
+        def _ok(result):
+            st.session_state.pop("_lock_last_err", None)
+            state.remove_locked_entry(listed or str(locked))
+            state.flash(
+                "ok",
+                f"Unlocked {Path(result).name}",
+                f"Restored to {Path(result).parent}",
+            )
+            if open_after:
+                try:
+                    os.startfile(str(result))
+                except Exception as exc:
+                    _log_ui_error(wf, user, f"open unlocked file failed ({Path(result).name}): {exc}")
+
+        def _cancel():
+            st.session_state["_lock_last_err"] = {
+                "action": "unlock",
+                "user": user,
+                "locked": str(locked),
+                "out": str(out),
+                "open_after": open_after,
+                "listed": listed,
+                "headline": "Unlock cancelled",
+                "detail": "Camera closed before unlocking completed.",
+                "tip": "Click Try Again when ready.",
+            }
+
+        camera_stage.run_webcam_dialog(f"Unlock File — {locked.name}", wf, _act, _ok, _cancel)
 
 
 def _show_flash() -> None:
@@ -198,30 +253,39 @@ def render(wf) -> None:
                 value=True,
                 key="opt_open",
             )
+            st.caption(
+                "Note: Removing the original deletes it from this folder, but copies may remain in backups or on SSDs."
+            )
 
         c2.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
         if c2.button("Choose File & Lock", type="primary", width="stretch", key="lock_btn"):
             try:
                 picked = state.browse_file("Choose a file to lock")
             except RuntimeError as exc:
+                _log_ui_error(wf, user, f"file picker error (lock): {exc}")
                 theme.card_error(
                     "Could not open the Windows file dialog",
                     str(exc),
-                    "Use the file upload fallback below instead.",
                 )
                 picked = ""
             if picked:
-                _do_lock(wf, user, picked, delete_original)
-
-        with st.expander("Or drop / upload a file directly"):
-            uploaded = st.file_uploader("Select a file to encrypt into your local vault", key="lock_uploader")
-            if uploaded is not None:
-                vault_dir = Path("data") / "vault_files" / user
-                vault_dir.mkdir(parents=True, exist_ok=True)
-                dest = vault_dir / Path(uploaded.name).name
-                if st.button(f"Lock '{uploaded.name}'", type="primary", key="lock_uploaded_btn"):
-                    dest.write_bytes(uploaded.getvalue())
-                    _do_lock(wf, user, dest, delete_original=True)
+                picked_p = Path(picked)
+                if picked_p.is_file() and picked_p.stat().st_size == 0:
+                    try:
+                        row = wf.db.get_user(user)
+                        wf.log.log_lock_fail(
+                            row["id"] if row is not None else None,
+                            f"{picked_p.name}: empty file (0 bytes)",
+                            username=user,
+                        )
+                    except Exception:
+                        pass
+                    theme.card_error(
+                        "Cannot lock an empty file — File was NOT locked",
+                        f"'{picked_p.name}' is 0 bytes. Save your content to the file before locking.",
+                    )
+                else:
+                    _do_lock(wf, user, picked, delete_original)
 
     # Locked files list with one-click unlock
     st.subheader("Your protected files")
@@ -269,6 +333,7 @@ def render(wf) -> None:
             try:
                 picked = state.browse_file("Choose a locked file", locked_only=True)
             except RuntimeError as exc:
+                _log_ui_error(wf, user, f"file picker error (unlock): {exc}")
                 theme.card_error("Could not open the Windows file dialog", str(exc))
                 picked = ""
             if picked:
@@ -277,3 +342,7 @@ def render(wf) -> None:
                 _do_unlock(wf, user, p, state.free_output_path(target), open_after)
 
     theme.privacy_banner()
+
+    modal_cfg = st.session_state.get("_fv_modal")
+    if isinstance(modal_cfg, dict) and modal_cfg.get("action") in ("lock", "unlock"):
+        _open_vault_modal(wf, modal_cfg)

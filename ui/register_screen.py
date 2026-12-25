@@ -45,17 +45,25 @@ def _preview_alignment(seconds: float = 4.0) -> None:
         camera_stage.clear_camera_stage()
 
 
-def _run_enrollment(wf, username: str, kind: str) -> None:
-    stage_box = st.container()
-    camera_stage.mount_camera_stage(stage_box)
-    try:
+def _open_register_modal(wf, modal_cfg: dict) -> None:
+    username = modal_cfg["username"]
+    kind = modal_cfg["kind"]
+    is_reenroll = bool(modal_cfg.get("reenroll"))
+
+    def _action():
         spinner_msg = (
             "Camera active — follow the liveness prompt, then hold still inside the oval..."
             if state.is_real_mode()
             else "Enrolling simulated biometric profile..."
         )
         with st.spinner(spinner_msg):
-            _, secret = wf.register(username, kind)
+            if is_reenroll:
+                _, secret = wf.reenroll(username, kind)
+            else:
+                _, secret = wf.register(username, kind)
+        return secret
+
+    def _on_success(secret: str) -> None:
         state.set_active_user(username)
         st.session_state["_reg_result"] = {
             "ok": True,
@@ -63,40 +71,69 @@ def _run_enrollment(wf, username: str, kind: str) -> None:
             "kind": kind,
             "secret": secret,
         }
-    except ValueError as exc:
+
+    def _on_cancel() -> None:
+        detail = (
+            "Camera closed before re-enrollment finished. Your existing account was kept unchanged."
+            if is_reenroll
+            else "Camera closed before enrollment finished. No account was created."
+        )
+        st.session_state["_reg_result"] = {
+            "ok": False,
+            "retryable": True,
+            "reenroll": is_reenroll,
+            "username": username,
+            "kind": kind,
+            "headline": "Re-enrollment cancelled" if is_reenroll else "Enrollment cancelled",
+            "detail": detail,
+            "tip": "Click Retake Capture when ready to try again.",
+        }
+
+    title = f"Re-enroll Face — {username}" if is_reenroll else f"Enroll Face — {username}"
+    camera_stage.run_webcam_dialog(
+        title,
+        wf,
+        _action,
+        _on_success,
+        _on_cancel,
+    )
+
+
+def _start_enrollment_modal(wf, username: str, kind: str, *, reenroll: bool = False) -> None:
+    existing = wf.db.get_user(username)
+    if reenroll:
+        if existing is not None and wf.db.list_locked_files(existing["id"]):
+            st.session_state["_reg_result"] = {
+                "ok": False,
+                "retryable": False,
+                "reenroll": True,
+                "username": username,
+                "kind": kind,
+                "headline": "Unlock files before re-enrolling",
+                "detail": "Cannot re-enroll while locked files exist. Unlock your files first, because a new face key may not open them.",
+                "tip": "Go to Lock / Unlock to unlock your files first.",
+            }
+            return
+    elif existing is not None:
+        wf.log.log_register(None, f"duplicate username: {username}", ok=False, username=username)
         st.session_state["_reg_result"] = {
             "ok": False,
             "retryable": False,
             "username": username,
             "kind": kind,
             "headline": "Username already registered",
-            "detail": str(exc),
+            "detail": "Username already exists",
             "tip": "Choose a different username or switch to that account on the Home screen.",
         }
-    except AuthError as exc:
-        headline, tip = state.friendly_error(str(exc))
-        st.session_state["_reg_result"] = {
-            "ok": False,
-            "retryable": True,
-            "username": username,
-            "kind": kind,
-            "headline": headline,
-            "detail": str(exc),
-            "tip": tip,
-        }
-    except Exception as exc:
-        headline, tip = state.friendly_error(str(exc))
-        st.session_state["_reg_result"] = {
-            "ok": False,
-            "retryable": True,
-            "username": username,
-            "kind": kind,
-            "headline": headline,
-            "detail": str(exc),
-            "tip": tip,
-        }
-    finally:
-        camera_stage.clear_camera_stage()
+        return
+    st.session_state.pop("_fv_modal_err", None)
+    st.session_state["_fv_modal"] = {
+        "action": "register",
+        "username": username,
+        "kind": kind,
+        "reenroll": reenroll,
+    }
+    st.session_state["_fv_modal_run"] = True
 
 
 def render(wf) -> None:
@@ -182,8 +219,11 @@ def render(wf) -> None:
             theme.card_error(headline, str(exc), tip)
 
     if start_clicked and username:
-        _run_enrollment(wf, username, kind)
-        res = st.session_state.get("_reg_result")
+        _start_enrollment_modal(wf, username, kind)
+
+    modal_cfg = st.session_state.get("_fv_modal")
+    if isinstance(modal_cfg, dict) and modal_cfg.get("action") == "register":
+        _open_register_modal(wf, modal_cfg)
 
     # Show result card + Retake controls
     res = st.session_state.get("_reg_result")
@@ -206,13 +246,22 @@ def render(wf) -> None:
                 if a2.button("Lock a File", width="stretch", key="reg_go_lock"):
                     state.navigate_to("Lock / Unlock")
 
-                # Allow retaking face scan if no files have been locked under this user yet
+                # Allow retaking face scan only when no files are locked under this user
                 can_retake = False
+                locked_count = 0
                 try:
                     u = wf.db.get_user(res["username"])
-                    can_retake = u is not None and len(wf.db.list_locked_files(u["id"])) == 0
+                    if u is not None:
+                        locked_count = len(wf.db.list_locked_files(u["id"]))
+                        can_retake = locked_count == 0
                 except Exception:
                     can_retake = False
+
+                if locked_count > 0:
+                    st.warning(
+                        "You still have locked files. Unlock them before retaking your face scan, "
+                        "because a new face key may not open existing locked files."
+                    )
 
                 if can_retake and a3.button(
                     "Retake Face Scan",
@@ -220,19 +269,18 @@ def render(wf) -> None:
                     key="reg_retake_ok",
                     help="Re-scan your face if you want a cleaner capture (issues a new setup code).",
                 ):
-                    try:
-                        u = wf.db.get_user(res["username"])
-                        if u is not None:
-                            wf.db.delete_user(u["id"])
-                    except Exception:
-                        pass
-                    _run_enrollment(wf, res["username"], res["kind"])
+                    _start_enrollment_modal(wf, res["username"], res["kind"], reenroll=True)
                     st.rerun()
         else:
             theme.card_error(res["headline"], res["detail"], res["tip"])
             if res.get("retryable", True):
                 r1, r2 = st.columns([1, 2])
                 if r1.button("Retake Capture", type="primary", width="stretch", key="reg_retake_fail"):
-                    _run_enrollment(wf, res["username"], res["kind"])
+                    _start_enrollment_modal(
+                        wf,
+                        res["username"],
+                        res["kind"],
+                        reenroll=bool(res.get("reenroll")),
+                    )
                     st.rerun()
                 r2.caption("Adjust lighting or distance, then press Retake Capture.")

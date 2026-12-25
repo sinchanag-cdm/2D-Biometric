@@ -3,11 +3,13 @@
 Main functions other modules use:
     get_landmarks(frame)  -> (N, 3) float array of normalised landmarks, or None
     check_frame(frame)    -> (ok, message)
-    get_face_crop(frame)  -> cropped BGR face image, or None if the frame is not good enough
+    get_face_crop(frame)  -> tight, eye-levelled 160x160 BGR face, or None if the frame is not good enough
+    aligned_crop(frame, landmarks) -> the same crop when you already have the landmarks
     analyze_frame(frame)  -> dict with every detail (used for debugging and evaluation)
 
 Run the live test from the project root:   python -m face.detect
 """
+import threading
 from pathlib import Path
 
 import cv2
@@ -23,10 +25,16 @@ MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "face_landmarke
 # Quality thresholds. Tune these on your own laptop with the live test below.
 MIN_BRIGHTNESS = 70          # average grey level of the face (0 = black, 255 = white)
 MAX_BRIGHTNESS = 200
-MIN_SHARPNESS = 40.0         # Laplacian variance; lower means blurrier
+MIN_SHARPNESS = 25.0         # Laplacian variance; lower means blurrier
 MIN_FACE_WIDTH_RATIO = 0.20  # face must be at least 20% of the frame width
 EDGE_MARGIN = 0.01           # face must not touch the frame edge
-CROP_MARGIN = 0.15           # extra space around the face when cropping
+CROP_MARGIN = 0.15           # extra space around the face box (drawing / quality checks)
+ALIGN_MARGIN = 0.08          # extra space around the face for the embedding crop (tight)
+FACE_SIZE = 160              # FaceNet input size in pixels
+
+# Landmark indices in the 478-point MediaPipe face mesh
+LEFT_EYE_CORNERS = (33, 133)     # the eye on the LEFT of the image
+RIGHT_EYE_CORNERS = (362, 263)   # the eye on the RIGHT of the image
 
 MESSAGES = {
     "ok": "Good",
@@ -40,6 +48,7 @@ MESSAGES = {
 }
 
 _landmarker = None
+_lock = threading.Lock()     # the UI calls this from a background thread
 
 
 def _get_landmarker():
@@ -64,7 +73,8 @@ def _detect_all(frame):
     """Return a list with one (N, 3) landmark array per detected face."""
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # OpenCV is BGR, MediaPipe wants RGB
     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb))
-    result = _get_landmarker().detect(mp_image)
+    with _lock:
+        result = _get_landmarker().detect(mp_image)
     faces = []
     for face in result.face_landmarks:
         faces.append(np.array([[p.x, p.y, p.z] for p in face], dtype=np.float32))
@@ -158,13 +168,51 @@ def check_frame(frame):
     return info["ok"], info["message"]
 
 
+def aligned_crop(frame, landmarks, size=FACE_SIZE, margin=ALIGN_MARGIN):
+    """Tight, eye-levelled, square face crop for the embedding model.
+
+    Why: the old crop was a loose rectangle (15% margin, taller than wide). It kept
+    hair, background and shoulders, and DeepFace pads a non-square picture with black
+    bars before FaceNet sees it. Both make different people look more alike.
+
+    1. Rotate the frame so both eyes are on one horizontal line (removes head tilt).
+    2. Cut a SQUARE around the landmarks (forehead to chin, cheek to cheek) + 8%.
+    3. Resize to 160 x 160, FaceNet's input size, so DeepFace does not resize or pad.
+    Colour order stays BGR, which is what DeepFace expects for a NumPy image.
+    """
+    h, w = frame.shape[:2]
+    pts = landmarks[:, :2].astype(np.float64) * np.array([w, h])
+    left = pts[list(LEFT_EYE_CORNERS)].mean(axis=0)
+    right = pts[list(RIGHT_EYE_CORNERS)].mean(axis=0)
+    dx, dy = right - left
+    angle = float(np.degrees(np.arctan2(dy, dx)))
+    centre = tuple(float(v) for v in (left + right) / 2)
+
+    M = cv2.getRotationMatrix2D(centre, angle, 1.0)
+    rotated = cv2.warpAffine(frame, M, (w, h), flags=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_REPLICATE)
+    pts_r = np.hstack([pts, np.ones((len(pts), 1))]) @ M.T
+
+    x1, y1 = pts_r.min(axis=0)
+    x2, y2 = pts_r.max(axis=0)
+    side = max(x2 - x1, y2 - y1) * (1 + 2 * margin)
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    x1, y1, s = int(round(cx - side / 2)), int(round(cy - side / 2)), int(round(side))
+
+    pad = max(0, -x1, -y1, x1 + s - w, y1 + s - h)   # face near the border: pad, keep square
+    if pad:
+        rotated = cv2.copyMakeBorder(rotated, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+        x1, y1 = x1 + pad, y1 + pad
+    crop = rotated[y1:y1 + s, x1:x1 + s]
+    return cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
+
+
 def get_face_crop(frame):
-    """Return the cropped BGR face if the frame passes every check, otherwise None."""
+    """Return the aligned 160x160 BGR face if the frame passes every check, otherwise None."""
     info = analyze_frame(frame)
     if not info["ok"]:
         return None
-    x1, y1, x2, y2 = info["box"]
-    return frame[y1:y2, x1:x2].copy()
+    return aligned_crop(frame, info["landmarks"])
 
 
 def _live_test():
@@ -185,6 +233,8 @@ def _live_test():
                 cv2.putText(frame, text, (10, 60),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
             cv2.imshow("FaceLock detect test (press q to quit)", frame)
+            if info["ok"]:
+                cv2.imshow("crop given to FaceNet", aligned_crop(frame, info["landmarks"]))
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
     finally:
@@ -193,4 +243,4 @@ def _live_test():
 
 
 if __name__ == "__main__":
-    _live_test()
+    _live_test()

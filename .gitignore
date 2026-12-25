@@ -5,10 +5,14 @@ __pycache__/
 venv/
 .venv/
 
-# Face models, databases, keys (from the team's main)
+# Face models, databases, keys, secrets (from the team's main)
 models/
 *.db
+*.bak
 *.key
+.env
+.env.*
+.streamlit/secrets.toml
 
 # PyInstaller output
 build/

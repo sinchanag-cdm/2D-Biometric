@@ -45,6 +45,7 @@ class TestCommandLine(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.home = os.path.join(self._tmp.name, "home")
         os.makedirs(self.home)
+        self.db_path = os.path.join(self._tmp.name, "test_main.db")
         self.folder = os.path.join(self._tmp.name, "Docs")
         os.makedirs(os.path.join(self.folder, "sub"))
         with open(os.path.join(self.folder, "a.txt"), "w") as f:
@@ -59,7 +60,7 @@ class TestCommandLine(unittest.TestCase):
     def run_cli(self, *args, typed=()):
         env = dict(os.environ, USERPROFILE=self.home, HOME=self.home)
         env.pop("SECURE_LOCKER_EXE", None)
-        p = subprocess.run(command() + list(args) + ["--stubs"],
+        p = subprocess.run(command() + list(args) + ["--stubs", "--db", self.db_path],
                            input="".join(line + "\n" for line in typed),
                            capture_output=True, text=True, env=env, cwd=ROOT, timeout=120)
         return p.returncode, p.stdout + p.stderr

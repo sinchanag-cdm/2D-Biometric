@@ -185,10 +185,15 @@ def browse_file(title: str, locked_only: bool = False) -> str:
 def friendly_error(raw: str) -> tuple[str, str]:
     """Map technical or terse error strings into (headline, helpful_tip)."""
     low = (raw or "").lower()
+    if "already registered" in low:
+        return (
+            "This face is already registered. You cannot register it with another account.",
+            "Use your existing account, or try again with a different person.",
+        )
     if "locked out" in low or "too many failed" in low:
         return (
             "Temporarily locked for your protection",
-            "Too many unsuccessful attempts in a row. Wait a few minutes before trying again.",
+            "Too many unsuccessful attempts in a row. Please wait 90 seconds before trying again.",
         )
     if "liveness" in low:
         return (
@@ -199,6 +204,11 @@ def friendly_error(raw: str) -> tuple[str, str]:
         return (
             "Face did not match this account",
             "Look straight at the camera with even lighting and no obstructions, then try again.",
+        )
+    if "mouth closed" in low or "face forward" in low or "timed out" in low:
+        return (
+            "Please face forward and hold steady",
+            "After liveness, look straight at the camera with your mouth closed and hold still, then try again.",
         )
     if "no clear face" in low or "no face" in low:
         return (

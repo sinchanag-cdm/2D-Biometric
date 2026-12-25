@@ -24,7 +24,7 @@ import sys
 from vault import Vault, VaultError, METHODS
 
 
-def build_vault(force_stubs: bool = False) -> Vault:
+def build_vault(force_stubs: bool = False, db_path: str = None) -> Vault:
     """
     Wire in the real modules if they exist, otherwise the stubs.
     PHASE 5: when teammates' code lands, only this function changes.
@@ -63,7 +63,7 @@ def build_vault(force_stubs: bool = False) -> Vault:
         from storage.db import Database as Store            # Member 2
         if all(hasattr(Store, n) for n in ("save_record", "load_record",
                                            "delete_record", "counter_store")):
-            store = Store()
+            store = Store(db_path) if db_path else Store()
     except ImportError:
         pass
     if store is None:
@@ -72,7 +72,11 @@ def build_vault(force_stubs: bool = False) -> Vault:
 
     on_attempt = None
     try:
-        from storage.logs import log_attempt as on_attempt  # Member 2
+        if db_path and hasattr(store, "_conn"):
+            from storage.logs import Logger
+            on_attempt = Logger(store).log_attempt
+        else:
+            from storage.logs import log_attempt as on_attempt  # Member 2
         if not callable(on_attempt):
             on_attempt = None
     except ImportError:
@@ -157,9 +161,10 @@ def main(argv=None) -> int:
     p.add_argument("--no-face", action="store_true", help="setup with a password only")
     p.add_argument("--days", type=float, default=7, help="temporary passkey lifetime")
     p.add_argument("--stubs", action="store_true", help="force fake face/liveness modules")
+    p.add_argument("--db", default=None, help="path to SQLite database (defaults to data/app.db)")
     args = p.parse_args(argv)
 
-    vault = build_vault(force_stubs=args.stubs)
+    vault = build_vault(force_stubs=args.stubs, db_path=args.db)
     folder = args.folder
     try:
         if args.command == "status":

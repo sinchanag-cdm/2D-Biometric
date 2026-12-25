@@ -11,33 +11,6 @@ from ui import icons
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
 _THEMES = {
-    "dark": {
-        "bg": "#0b1124",
-        "sidebar": "#101833",
-        "card": "#141e3d",
-        "card_alt": "#1a264b",
-        "border": "rgba(143, 184, 255, 0.18)",
-        "border_strong": "rgba(143, 184, 255, 0.34)",
-        "text": "#edf2ff",
-        "muted": "#9fb0d8",
-        "accent": "#f2b84b",
-        "accent_hover": "#ffc860",
-        "accent_ink": "#1a1304",
-        "ice": "#7cb3ff",
-        "ok": "#34d399",
-        "ok_bg": "rgba(16, 185, 129, 0.13)",
-        "ok_border": "rgba(52, 211, 153, 0.38)",
-        "err": "#f87171",
-        "err_bg": "rgba(239, 68, 68, 0.13)",
-        "err_border": "rgba(248, 113, 113, 0.40)",
-        "warn": "#fbbf24",
-        "warn_bg": "rgba(245, 158, 11, 0.13)",
-        "warn_border": "rgba(251, 191, 36, 0.38)",
-        "info_bg": "rgba(124, 179, 255, 0.12)",
-        "info_border": "rgba(124, 179, 255, 0.34)",
-        "input_bg": "#101935",
-        "shadow": "0 8px 24px rgba(3, 7, 18, 0.35)",
-    },
     "light": {
         "bg": "#f4f7fb",
         "sidebar": "#e9eef7",
@@ -250,6 +223,84 @@ button[role="tab"][aria-selected="true"] p {{
 .fv-brand-tag {{
   font-size: 0.76rem;
   color: var(--fv-muted);
+}}
+
+/* Sidebar navigation rows (scoped strictly to sidebar nav container) */
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav {{
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 4px !important;
+  width: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav [data-testid="stElementContainer"],
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav [data-testid="stButton"] {{
+  width: 100% !important;
+  margin: 0 !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav button {{
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  text-align: left !important;
+  width: 100% !important;
+  height: 42px !important;
+  min-height: 42px !important;
+  padding: 0 12px !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  border-radius: 8px !important;
+  color: var(--fv-text) !important;
+  font-weight: 400 !important;
+  transition: background .15s ease, color .15s ease;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav button > div {{
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 12px !important;
+  width: 100% !important;
+  margin: 0 !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav button [data-testid="stIconMaterial"] {{
+  width: 20px !important;
+  min-width: 20px !important;
+  height: 20px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 19px !important;
+  line-height: 1 !important;
+  margin: 0 !important;
+  color: var(--fv-muted) !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav button [data-testid="stMarkdownContainer"],
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav button p {{
+  margin: 0 !important;
+  text-align: left !important;
+  color: var(--fv-text) !important;
+  font-weight: 400 !important;
+  line-height: 1.25 !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav button:hover {{
+  background: rgba(15, 23, 42, 0.05) !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav [class*="st-key-fv_nav_active_"] button {{
+  background: rgba(37, 99, 235, 0.12) !important;
+  color: var(--fv-accent) !important;
+  font-weight: 600 !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav [class*="st-key-fv_nav_active_"] button [data-testid="stIconMaterial"],
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav [class*="st-key-fv_nav_active_"] button p {{
+  color: var(--fv-accent) !important;
+  font-weight: 600 !important;
+}}
+[data-testid="stSidebar"] .st-key-fv_sidebar_nav [class*="st-key-fv_nav_active_"] button:hover {{
+  background: rgba(37, 99, 235, 0.15) !important;
 }}
 
 /* Hero */
@@ -607,12 +658,84 @@ table.fv-table tr:last-child td {{
 @media (prefers-reduced-motion: reduce) {{
   .fv-check, .fv-step.is-active .fv-step-dot {{ animation: none; }}
 }}
+
+/* Centered webcam modal (Light theme, single panel, fits 1366x768 without scrolling) */
+[data-testid="stDialog"] > div {{
+  width: min(820px, 94vw) !important;
+  max-width: 94vw !important;
+  margin: auto !important;
+}}
+[data-testid="stDialog"] [role="dialog"],
+[data-testid="stDialog"] > div > div,
+div[role="dialog"] {{
+  background: var(--fv-card) !important;
+  color: var(--fv-text) !important;
+  border-radius: 16px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  max-height: 90vh !important;
+  overflow-y: auto !important;
+  box-sizing: border-box !important;
+}}
+[data-testid="stDialog"] [role="dialog"] {{
+  border: 1px solid var(--fv-border-strong) !important;
+  box-shadow: var(--fv-shadow) !important;
+  padding-bottom: 0.9rem !important;
+}}
+[data-testid="stDialog"] button[aria-label="Close"],
+[data-testid="stDialog"] button[aria-label="Close"] svg {{
+  color: var(--fv-text) !important;
+  fill: var(--fv-text) !important;
+}}
+[data-testid="stDialog"] [role="dialog"] > div,
+[data-testid="stDialog"] [role="dialog"] [data-testid="stVerticalBlockBorderWrapper"] {{
+  background: var(--fv-card) !important;
+  color: var(--fv-text) !important;
+}}
+[data-testid="stDialog"] [role="dialog"] h1,
+[data-testid="stDialog"] [role="dialog"] h2,
+[data-testid="stDialog"] [role="dialog"] h3,
+[data-testid="stDialog"] [role="dialog"] p,
+[data-testid="stDialog"] [role="dialog"] span,
+[data-testid="stDialog"] [role="dialog"] label,
+[data-testid="stProgress"] p,
+[data-testid="stProgress"] span,
+[data-testid="stSpinner"] p,
+[data-testid="stSpinner"] div {{
+  color: var(--fv-text) !important;
+}}
+[data-testid="stDialog"] [data-testid="stImage"] img,
+div[role="dialog"] [data-testid="stImage"] img {{
+  max-height: 310px !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  object-fit: contain !important;
+}}
+[data-testid="stDialog"] .fv-challenge {{
+  margin: 0.25rem 0 0.55rem !important;
+  padding: 0.7rem 0.95rem !important;
+}}
+[data-testid="stDialog"] .fv-hint {{
+  margin-top: 0.4rem !important;
+  padding: 0.5rem 0.75rem !important;
+}}
+.fv-modal-step {{
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--fv-ice);
+  background: var(--fv-info-bg);
+  border: 1px solid var(--fv-info-border);
+  padding: 0.18rem 0.6rem;
+  border-radius: 999px;
+  margin-bottom: 0.4rem;
+}}
 """
 
 
-def apply(theme_name: str = "dark") -> None:
-    """Inject design tokens and CSS for 'dark' or 'light' theme."""
-    tokens = _THEMES.get(theme_name, _THEMES["dark"])
+def apply(theme_name: str = "light") -> None:
+    """Inject design tokens and CSS for the Light theme."""
+    tokens = _THEMES["light"]
     st.markdown("<style>" + _BASE_CSS.format(**tokens) + "</style>", unsafe_allow_html=True)
 
 

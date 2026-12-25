@@ -1,4 +1,52 @@
-# Secure Locker
+# FaceVault – 2D Biometric Authentication System
+
+Passwordless facial-biometric authentication and AES-256-GCM file locking for Windows (CPU-only).
+
+## Windows Setup (Fresh Laptop)
+
+- **Python:** Python 3.13 (tested on `3.13.9`, 64-bit)
+- **Internet:** Required on the first run to install packages, download the MediaPipe face landmarker model, and download FaceNet weights (~90 MB) on first real-webcam use.
+
+1. **Create and activate a virtual environment (PowerShell):**
+   ```powershell
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   ```
+   If PowerShell blocks script execution, run:
+   ```powershell
+   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+   ```
+
+2. **Install dependencies:**
+   ```powershell
+   .\venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+
+3. **Download the MediaPipe face landmarker model:**
+   ```powershell
+   .\venv\Scripts\python.exe scripts/download_models.py
+   ```
+
+4. **Configure the Administrator PIN in `.env` (for All Users audit logs):**
+   Create a `.env` file in the project root (never commit `.env`) with:
+   ```env
+   FACEVAULT_ADMIN_PIN=your-admin-pin-here
+   ```
+
+5. **Run the Streamlit app:**
+   ```powershell
+   .\venv\Scripts\python.exe -m streamlit run ui/app.py
+   ```
+   Open the local URL printed in the terminal (usually `http://localhost:8501`).
+
+6. **Run the test suite:**
+   ```powershell
+   .\venv\Scripts\python.exe -m pytest -q
+   ```
+
+---
+
+## Secure Locker CLI (Legacy / Folder Lock)
 
 Lock a folder with AES-256-GCM encryption and unlock it with your face (plus
 a liveness check), a password, a one-time recovery code, or a temporary

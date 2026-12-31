@@ -6,7 +6,7 @@
 UI (ui/main.py)
   -> Workflow.lock / unlock / register        app/workflow.py    (Member 1)
        1. liveness_check()   random blink / turn left / turn right  liveness/liveness.py (Member 4)
-       2. get_embedding()    camera -> tight face crop -> FaceNet   face/ (Member 3)
+       2. get_embedding()    camera -> aligned face -> ArcFace model   face/ (Member 3)
        3. reproduce_key()    face -> 32-byte key, or None            face/face_key.py (Member 3)
        4. lock_file / lock_folder with that key  (AES-256-GCM)      crypto/ (Member 1)
        5. save metadata and log events                             storage/ (Member 2)
@@ -33,6 +33,8 @@ The 32-byte key that locks the files is **random**. `helper_data` holds two ways
 2. **Template match** (the backup plan): if similarity to the stored average face is at least
    `MATCH_THRESHOLD`, the file key is unwrapped with this laptop's device key
    (`data/device.key`). The stored average face is encrypted with the device key too.
+   With a PIN on, the device key AND the PIN (scrypt) are both needed to unwrap it.
+   The stored face never changes by itself, only through `replace_face` or `set_pin`.
 
 3. **One-time backup codes** (`Workflow.unlock_with_code`): at registration the user gets
    8 codes like `K7PQ-M2XD-9TRA`. Each code makes a key with scrypt (slow on purpose),
@@ -51,6 +53,8 @@ The 32-byte key that locks the files is **random**. `helper_data` holds two ways
 | `unlock(name, locked, out)` | face check, then unlock |
 | `unlock_with_code(name, code, locked, out)` | no face: one backup code, used up |
 | `new_backup_codes(name)` | face check, fresh codes, old ones stop working |
+| `replace_face(name, code=None)` | new pictures, same key; proof: one backup code, or the face |
+| `set_pin(name, pin)` | face check, then ask for this PIN too (`None` turns it off) |
 | `codes_left(name)` | how many codes are unused |
 | `open_locked(name, locked)` | face check, decrypt a private copy into `data/open/`, return an `OpenedItem` |
 | `close_opened(item, save=True)` | lock the private copy back into the `.locked` file, delete the copy |

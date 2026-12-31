@@ -31,6 +31,7 @@ end up in the results. Embeddings are cached in data/eval_cache/ (gitignored).
 """
 import argparse
 import hashlib
+import json
 import sys
 import time
 from pathlib import Path
@@ -66,7 +67,7 @@ def pipeline_version():
     only the frame dates were checked, so embeddings made with an OLD crop were reused.
     """
     h = hashlib.sha1()
-    for name in ("detect.py", "embed.py"):
+    for name in ("detect.py", "embed.py", "match_model.py"):
         h.update((ROOT / "face" / name).read_bytes())
     return h.hexdigest()[:8]
 
@@ -75,37 +76,65 @@ def _image_files(folder):
     return sorted(f for pattern in IMAGE_TYPES for f in folder.glob(pattern))
 
 
+def _add_stats(stats, info):
+    if stats is None:
+        return
+    stats["images"] = stats.get("images", 0) + info["images"]
+    stats["usable"] = stats.get("usable", 0) + info["usable"]
+    rejected = stats.setdefault("rejected", {})
+    for reason, n in info["rejected"].items():
+        rejected[reason] = rejected.get(reason, 0) + n
+
+
 def embed_folder(folder, model, cache_name, min_crops, stats=None):
     """(n, d) embeddings of every usable image in `folder`, or None if too few pass.
 
-    Every image goes through get_face_crop(): the same face detection, quality checks
-    and aligned 160x160 crop that the app uses on camera frames.
+    Every image goes through the same face detection, quality checks and aligned
+    160x160 crop that the app uses on camera frames (what get_face_crop() does).
+    The counts of usable and rejected images are cached too, so they stay right when
+    the embeddings come from the cache, and folders with too few usable images are
+    remembered instead of being checked again on every run.
     """
     import cv2
 
     files = _image_files(folder)
     cache = CACHE_DIR / f"{cache_name}__{model}__{pipeline_version()}.npy"
-    if files and cache.exists() and cache.stat().st_mtime >= max(f.stat().st_mtime for f in files):
-        return np.load(cache)
-    from face import embed
-    from face.detect import get_face_crop
-    embed.MODEL_NAME = model
-    crops = []
+    cache_info = cache.with_suffix(".json")
+    if (files and cache.exists() and cache_info.exists()
+            and min(cache.stat().st_mtime, cache_info.stat().st_mtime)
+            >= max(f.stat().st_mtime for f in files)):
+        info = json.loads(cache_info.read_text())
+        _add_stats(stats, info)
+        embs = np.load(cache)
+        return embs if len(embs) >= min_crops else None
+
+    from face import embed, match_model
+    from face.detect import aligned_crop, analyze_frame
+    cut, run = aligned_crop, embed.embed_crops
+    if model == "app":
+        cut, run = match_model.align, match_model.embed_faces
+    else:
+        embed.MODEL_NAME = model
+    crops, rejected = [], {}
     for f in files:
         img = cv2.imread(str(f))
-        crop = get_face_crop(img) if img is not None else None
-        if crop is not None:
-            crops.append(crop)
-    if stats is not None:
-        stats["images"] = stats.get("images", 0) + len(files)
-        stats["usable"] = stats.get("usable", 0) + len(crops)
+        result = analyze_frame(img) if img is not None else {"ok": False, "reason": "unreadable"}
+        if result["ok"]:
+            crops.append(cut(img, result["landmarks"]))
+        else:
+            rejected[result["reason"]] = rejected.get(result["reason"], 0) + 1
+    info = {"images": len(files), "usable": len(crops), "rejected": rejected}
+    _add_stats(stats, info)
     if len(crops) < min_crops:
+        np.save(cache, np.zeros((0, 0)))
+        cache_info.write_text(json.dumps(info))
         return None
     t0 = time.perf_counter()
-    embs = np.stack(embed.embed_crops(crops))
+    embs = np.stack(run(crops))
     if stats is not None:
         stats.setdefault("embed_times", []).append((time.perf_counter() - t0) / len(crops))
     np.save(cache, embs)
+    cache_info.write_text(json.dumps(info))
     return embs
 
 
@@ -243,7 +272,7 @@ def _mean(x):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", default="Facenet", help="Facenet (128 numbers) or Facenet512")
+    ap.add_argument("--model", default="app", help="app (what the app uses), Facenet or Facenet512")
     ap.add_argument("--public", type=Path, default=PUBLIC_DIR,
                     help="folder of <person>/<images> used only as strangers "
                          "(default data/public_faces)")
@@ -303,6 +332,9 @@ def main():
         "impostor_attempts_public": int(from_public.sum()),
         "public_images_usable": (f"{public_stats.get('usable', 0)}/{public_stats.get('images', 0)}"
                                  if public_stats.get("images") else None),
+        "public_rejected_by_quality_check": (
+            ", ".join(f"{k} {v}" for k, v in sorted(public_stats.get("rejected", {}).items(),
+                                                     key=lambda kv: -kv[1])) or None),
         "mean_genuine_score": round(float(scores[genuine].mean()), 3) if genuine.any() else None,
         "mean_impostor_score": round(float(scores[~genuine].mean()), 3) if has_impostors else None,
         "mean_impostor_score_recorded": _mean(scores[from_recorded]),

@@ -1,0 +1,16 @@
+when,who,light,tries,accepted
+2026-12-30 22:46,registered person,normal,10,9
+2026-12-30 22:46,registered person,background light,10,8
+2026-12-30 22:46,registered person,dim,10,9
+2026-12-30 23:17,registered person,normal,10,10
+2026-12-30 23:17,registered person,background light,10,10
+2026-12-30 23:17,registered person,dim,10,9
+2026-12-30 23:22,stranger,normal,10,10
+2026-12-30 23:22,stranger,background light,10,7
+2026-12-30 23:22,stranger,dim,10,9
+2026-12-31 10:34,registered person,normal,10,10
+2026-12-31 10:34,registered person,background light,10,10
+2026-12-31 10:34,registered person,dim,10,9
+2026-12-31 10:41,stranger,normal,10,0
+2026-12-31 10:41,stranger,background light,10,0
+2026-12-31 10:41,stranger,dim,10,0

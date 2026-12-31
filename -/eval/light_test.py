@@ -1,0 +1,105 @@
+"""eval/light_test.py - real tries on YOUR webcam, in three kinds of light.
+
+    python eval/light_test.py                  10 tries in each light
+    python eval/light_test.py --tries 20
+    python eval/light_test.py --stranger       somebody else sits down: every "yes" is a mistake
+
+Register in the app first. For each light it takes pictures, compares them with the
+registered face exactly like the app does, and counts how many tries worked. No challenge
+(blink, turn ...) is asked, because this measures recognition. No pictures are saved, only
+the counts, in eval/results/webcam_light_test.csv.
+"""
+import argparse
+import csv
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+LIGHTS = [
+    ("normal", "NORMAL: a light in front of you, no window or lamp behind you."),
+    ("background light", "BACKGROUND LIGHT: sit with a bright window or lamp BEHIND you."),
+    ("dim", "DIM: turn the room light down."),
+]
+RESULTS = ROOT / "eval" / "results" / "webcam_light_test.csv"
+
+
+def run_tries(session_factory, template, count, report=print):
+    """[(accepted, score or None, note)] for `count` tries. Used by the tests too."""
+    from app.workflow import AuthError
+    from face import face_key
+    rows = []
+    for n in range(1, count + 1):
+        started = time.monotonic()
+        score, note = None, ""
+        try:
+            key = face_key.reproduce_key(session_factory().get_embedding(),
+                                         template["helper_data"], template["salt"])
+            ok, score = key is not None, face_key.last_result["score"]
+            note = "" if ok else "not recognised"
+        except AuthError as exc:
+            ok, note = False, str(exc)
+        rows.append((ok, score, note))
+        report(f"  try {n:>2}: {'YES' if ok else 'no '}  similarity {score}  "
+               f"{time.monotonic() - started:.1f}s  {note}")
+    return rows
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--user", help="registered name (default: the last one used in the app)")
+    ap.add_argument("--tries", type=int, default=10)
+    ap.add_argument("--stranger", action="store_true")
+    args = ap.parse_args()
+
+    import os
+    os.chdir(ROOT)
+    import cv2
+    from app.face_backend import CameraSession, FaceModel
+    from storage.db import Database
+
+    db = Database()
+    last = ROOT / "data" / "last_user.txt"
+    name = args.user or (last.read_text().strip() if last.exists() else "")
+    user = db.get_user(name)
+    if user is None:
+        raise SystemExit(f"Nobody called '{name}' is registered. Registered: {', '.join(db.list_users()) or '-'}")
+    print("Loading the face model ...")
+    model = FaceModel()
+    model.load()
+    if model.error:
+        raise SystemExit(model.error)
+
+    def show(frame, text):
+        if frame is not None:
+            view = cv2.flip(frame, 1)
+            cv2.putText(view, text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
+            cv2.imshow("light test", view)
+            cv2.waitKey(1)
+
+    template, table = db.get_template(user["id"]), []
+    who = "stranger" if args.stranger else "registered person"
+    for light, instruction in LIGHTS:
+        input(f"\n{instruction}\nPress Enter to start {args.tries} tries ...")
+        rows = run_tries(lambda: CameraSession(on_frame=show, model=model), template, args.tries)
+        table.append((light, len(rows), sum(r[0] for r in rows)))
+    cv2.destroyAllWindows()
+
+    print(f"\n=== Webcam results ({who}) ===\n{'light':<20}{'tries':>6}{'accepted':>10}{'%':>7}")
+    RESULTS.parent.mkdir(parents=True, exist_ok=True)
+    new = not RESULTS.exists()
+    with open(RESULTS, "a", newline="", encoding="utf-8") as f:
+        out = csv.writer(f)
+        if new:
+            out.writerow(["when", "who", "light", "tries", "accepted"])
+        for light, tries, ok in table:
+            print(f"{light:<20}{tries:>6}{ok:>10}{100 * ok / tries:>7.0f}")
+            out.writerow([datetime.now().strftime("%Y-%m-%d %H:%M"), who, light, tries, ok])
+    print(f"Saved in {RESULTS}")
+
+
+if __name__ == "__main__":
+    main()

@@ -13,14 +13,12 @@ The line should start with `(venv)`. If PowerShell says scripts are disabled, ru
 ## 1. Install the new libraries (once)
 
 ```
-pip install -r requirements.txt
-pip list | findstr /i opencv
+python scripts/install.py
 ```
 
-The second command must show **exactly one** line, `opencv-python 4.14.0.94`. If you see
-`headless` or `contrib`, run `pip uninstall opencv-python-headless opencv-contrib-python -y`.
-
-If you don't have the face model yet: `python scripts/download_models.py`
+It installs everything, keeps only the right OpenCV, and gets the face models. If the
+internet drops, run it again: it continues where it stopped. It also repairs the
+"PACKAGES DO NOT MATCH THE HASHES" error (a damaged TensorFlow download).
 
 ## 2. Check that everything works (1 minute)
 
@@ -28,7 +26,7 @@ If you don't have the face model yet: `python scripts/download_models.py`
 python -m pytest -q
 ```
 
-You should see `86 passed`. These tests need no camera: they use pretend faces.
+You should see `231 passed`. These tests need no camera: they use pretend faces.
 
 ## 3. Look at the new face crop (important for accuracy)
 
@@ -36,7 +34,7 @@ You should see `86 passed`. These tests need no camera: they use pretend faces.
 python -m face.detect
 ```
 
-A second window, **"crop given to FaceNet"**, now shows exactly what the model sees. It
+A second window, **"crop given to FaceNet"** (the app itself now uses a stronger model, with its own crop), now shows exactly what the model sees. It
 should be a square with only your face (forehead to chin), eyes level, with no hair,
 background or shoulders. Press `q` to quit.
 
@@ -65,17 +63,29 @@ The bottom-left corner says "Loading face model ..." and then "Ready" (up to a m
    *Keep an unlocked copy too* if you don't want the original removed.
 3. Every locked item is listed in **My vault** with three buttons:
    - **Open**: face check, then the file opens in its normal program (Acrobat, Word ...).
-     The `.locked` file stays locked. When you finish, press **Done - lock it again**.
-     Any changes you made are saved into the locked file. Closing FaceLock does this too.
+     The `.locked` file stays locked. When you close the file, FaceLock locks it again by
+     itself and saves your changes.
    - **Unlock**: face check, then the lock is removed for good and the original comes back.
-   - **Code**: face not working? Type one backup code to unlock it for good. Each code works once.
+   - **Use code**: face not working? Type one backup code to unlock it for good. Each code works once.
 4. **Settings > Double-click to open > Turn on**: after this, double-clicking any `.locked`
    file on your desktop or in File Explorer opens FaceLock, checks your face, and opens
    the file. (Turn off undoes it.)
-5. **Passwords** makes strong passwords, and **Activity** shows every lock, open and unlock.
+5. **Settings > Your face and PIN**: *Register my face again* takes new pictures and keeps your
+   locked files. *Turn on a PIN* makes FaceLock ask for your face and a PIN. Use it if a
+   brother, sister or twin can sit at this laptop.
+6. **Passwords** makes strong passwords, and **Activity** shows every lock, open and unlock.
 
 A `.locked` file is encrypted, so Acrobat or Word can't open it directly. That's the point:
 it only opens through FaceLock with your face.
+
+### Count tries in your own light
+
+```
+python eval/light_test.py
+```
+
+10 tries each in normal light, with a light behind you, and in a dim room. It prints how
+many worked. Run it with `--stranger` while somebody else sits there to count wrong "yes".
 
 ## 6. Record people for honest FAR and FRR numbers
 
@@ -108,7 +118,7 @@ python scripts/get_public_faces.py
 
 The first time it downloads about 230 MB, then copies 300 strangers (5 photos each) into
 `data\public_faces\`. The trials script finds that folder by itself. Every stranger goes
-through the same face check, crop and FaceNet steps as your own frames, and is used
+through the same face check, crop and face model steps as your own frames, and is used
 **only** as a "wrong person" trying to unlock. Nobody from the dataset is enrolled.
 
 Write this in the report: the strangers are press photos from other cameras, not your
@@ -128,7 +138,8 @@ Lines ending in `_public` are the dataset strangers; lines ending in `_recorded`
 people you recorded yourself (empty if you have none). Add `--no-public` to leave the
 dataset strangers out.
 
-Then open `face/face_key.py` and set `MATCH_THRESHOLD` to the suggested threshold.
+You can then set `MATCH_THRESHOLD` in `face/face_key.py` to the suggested threshold, but never
+below 0.45: brothers and sisters on public photos score up to that.
 
 If `fuzzy_key_success_%` is low but the template FAR and FRR are good, set
 `FACE_MODE = "template"` in `face/face_key.py`, and say in the report that the fuzzy

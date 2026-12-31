@@ -1,0 +1,28 @@
+# FaceLock - one list for the whole team. Python 3.11, 64-bit.
+# Install:  pip install -r requirements.txt
+# After installing, run:  pip list | findstr /i opencv   -> exactly ONE line (opencv-python)
+# Never add opencv-python-headless or opencv-contrib-python.
+
+# vision and face
+opencv-python==4.14.0.94
+mediapipe==1.2.2
+deepface==0.0.104
+tensorflow==2.21.0
+tf_keras==2.21.0
+numpy==2.4.6
+
+# fuzzy extractor (BCH error-correcting code)
+galois>=0.4.11,<0.5     # 0.5 changed decode() and breaks fuzzy.py
+
+# crypto
+cryptography==50.0.2
+
+# interface
+customtkinter==6.0.0
+pillow==13.0.0
+
+# testing and results
+pytest==9.2.0
+pandas==3.1.1
+scikit-learn==1.9.1     # only for scripts/get_public_faces.py (LFW download)
+matplotlib==3.11.2

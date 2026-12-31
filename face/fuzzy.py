@@ -35,7 +35,7 @@ from crypto import keys
 BCH_N = 127      # code length in bits
 BCH_K = 15       # secret bits per block; BCH(127, 15) corrects 27 flipped bits
 
-VERSION = 1
+VERSION = 2      # 1 = made with the old picture scaling (see face/embed.py)
 
 
 @lru_cache(maxsize=4)
@@ -46,6 +46,15 @@ def _code(n: int, k: int):
 
 def correctable_bits(n: int = BCH_N, k: int = BCH_K) -> int:
     return int(_code(n, k).t)
+
+
+def warm_up():
+    """galois compiles its code the first time it is used (about 10 s, and longer on a
+    slow laptop). Do that while the app starts, not while somebody is registering."""
+    rng = np.random.default_rng(0)
+    face = [rng.normal(size=BCH_N + 1)]
+    helper, _ = enrol_embeddings(face)
+    reproduce_embeddings(face, helper)
 
 
 # ---------------- step 1: embedding -> bits ----------------
@@ -150,7 +159,14 @@ def enrol(frames):
     return enrol_embeddings(embeddings)
 
 
+def _version(helper_data) -> int:
+    try:
+        return json.loads(helper_data)["v"]
+    except (ValueError, KeyError, TypeError):
+        return VERSION
+
+
 def reproduce(frames, helper_data: bytes):
     from face import embed
-    embeddings = embed.get_embeddings(frames)
+    embeddings = embed.get_embeddings(frames, legacy=_version(helper_data) == 1)
     return reproduce_embeddings(embeddings, helper_data) if embeddings else None

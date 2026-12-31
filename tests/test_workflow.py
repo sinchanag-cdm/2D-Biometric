@@ -45,9 +45,15 @@ def test_register_saves_template_and_otp():
     face, live = {"emb": A}, {"ok": True}
     db = Database(":memory:")
     wf = Workflow(db, make_backend(face, live))
-    uid, secret = wf.register("alice")
+    uid, secret = wf.register("alice", otp_kind="TOTP")
     assert db.get_template(uid) is not None
     assert db.get_otp_secret(uid, "TOTP")["secret"] == secret
+
+
+def test_register_makes_no_unused_otp_secret():
+    db = Database(":memory:")
+    uid, secret = Workflow(db, make_backend({"emb": A}, {"ok": True})).register("alice")
+    assert secret is None and db.get_otp_secret(uid, "TOTP") is None
 
 
 def test_duplicate_username_rejected():

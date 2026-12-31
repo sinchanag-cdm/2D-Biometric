@@ -680,3 +680,44 @@ def test_ui_admin_delete_user_gate_locked_files_and_session_clear(tmp_path, monk
     assert db.get_user("alice") is None
     db.close()
     st.cache_resource.clear()
+
+
+def test_ui_lock_and_unlock_folder_shows_folder_badge_and_restores(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    import streamlit as st
+    from ui import state
+
+    app_path = str(Path("ui/app.py").resolve())
+    monkeypatch.chdir(tmp_path)
+    st.cache_resource.clear()
+
+    folder = tmp_path / "NotesDir"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "memo.txt").write_text("folder secret", encoding="utf-8")
+    (folder / "empty_sub").mkdir()
+
+    monkeypatch.setattr(state, "browse_folder", lambda *_a, **_kw: str(folder))
+
+    at = AppTest.from_file(app_path, default_timeout=15)
+    at.run()
+    _nav(at, "Register")
+    at.text_input(key="reg_user").set_value("alice").run()
+    at.button(key="reg_start_btn").click().run()
+
+    _nav(at, "Lock / Unlock")
+    at.button(key="lock_folder_btn").click().run()
+    assert not at.exception
+    locked_archive = tmp_path / "NotesDir.folder.locked"
+    assert locked_archive.is_file()
+    assert not folder.exists()
+    assert any("FOLDER" in m.value for m in at.markdown)
+
+    # One-click Unlock restores identical folder and removes .folder.locked + entry
+    unlock_btn = next(b for b in at.button if b.key and b.key.startswith("unlock_0_"))
+    unlock_btn.click().run()
+    assert not at.exception
+    assert not locked_archive.exists()
+    assert (folder / "sub" / "memo.txt").read_text(encoding="utf-8") == "folder secret"
+    assert (folder / "empty_sub").is_dir()
+    assert not any(b.key and b.key.startswith("unlock_0_") for b in at.button)
+    st.cache_resource.clear()

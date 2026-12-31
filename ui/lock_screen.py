@@ -76,6 +76,29 @@ def _do_unlock(wf, user: str, locked: Path, out: Path, open_after: bool, listed:
     st.session_state["_fv_modal_run"] = True
 
 
+def _do_lock_folder(wf, user: str, folder_path: str | Path, delete_original: bool) -> None:
+    st.session_state.pop("_fv_modal_err", None)
+    st.session_state["_fv_modal"] = {
+        "action": "lock_folder",
+        "user": user,
+        "path": str(folder_path),
+        "delete_original": delete_original,
+    }
+    st.session_state["_fv_modal_run"] = True
+
+
+def _do_unlock_folder(wf, user: str, locked: Path, open_after: bool, listed: str | None = None) -> None:
+    st.session_state.pop("_fv_modal_err", None)
+    st.session_state["_fv_modal"] = {
+        "action": "unlock_folder",
+        "user": user,
+        "locked": str(locked),
+        "open_after": open_after,
+        "listed": listed,
+    }
+    st.session_state["_fv_modal_run"] = True
+
+
 def _open_vault_modal(wf, modal_cfg: dict) -> None:
     action = modal_cfg.get("action")
     user = modal_cfg["user"]
@@ -159,6 +182,85 @@ def _open_vault_modal(wf, modal_cfg: dict) -> None:
             }
 
         camera_stage.run_webcam_dialog(f"Unlock File — {locked.name}", wf, _act, _ok, _cancel)
+        return
+
+    if action == "lock_folder":
+        src = Path(modal_cfg["path"])
+        delete_original = bool(modal_cfg["delete_original"])
+
+        def _act():
+            spinner_msg = (
+                "Camera active — complete the liveness check, then look straight ahead..."
+                if state.is_real_mode()
+                else "Running simulated face verification..."
+            )
+            with st.spinner(spinner_msg):
+                return wf.lock_folder(user, src, None, delete_original=delete_original)
+
+        def _ok(result):
+            st.session_state.pop("_lock_last_err", None)
+            state.add_locked_entry(user, src, result)
+            state.flash(
+                "ok",
+                f"Locked folder {src.name}",
+                f"Saved as {Path(result).name} in {Path(result).parent}",
+            )
+
+        def _cancel():
+            st.session_state["_lock_last_err"] = {
+                "action": "lock_folder",
+                "user": user,
+                "path": str(src),
+                "delete_original": delete_original,
+                "headline": "Folder lock cancelled — Folder was NOT locked",
+                "detail": "Camera closed before locking completed. Folder was NOT locked and your original folder is untouched.",
+                "tip": "Click Try Again when ready.",
+            }
+
+        camera_stage.run_webcam_dialog(f"Lock Folder — {src.name}", wf, _act, _ok, _cancel)
+        return
+
+    if action == "unlock_folder":
+        locked = Path(modal_cfg["locked"])
+        open_after = bool(modal_cfg["open_after"])
+        listed = modal_cfg.get("listed")
+
+        def _act():
+            spinner_msg = (
+                "Camera active — complete the liveness check, then look straight ahead..."
+                if state.is_real_mode()
+                else "Running simulated face verification..."
+            )
+            with st.spinner(spinner_msg):
+                return wf.unlock_folder(user, str(locked))
+
+        def _ok(result):
+            st.session_state.pop("_lock_last_err", None)
+            state.remove_locked_entry(listed or str(locked))
+            state.flash(
+                "ok",
+                f"Unlocked folder {Path(result).name}",
+                f"Restored to {Path(result)}",
+            )
+            if open_after:
+                try:
+                    os.startfile(str(result))
+                except Exception as exc:
+                    _log_ui_error(wf, user, f"open unlocked folder failed ({Path(result).name}): {exc}")
+
+        def _cancel():
+            st.session_state["_lock_last_err"] = {
+                "action": "unlock_folder",
+                "user": user,
+                "locked": str(locked),
+                "open_after": open_after,
+                "listed": listed,
+                "headline": "Folder unlock cancelled",
+                "detail": "Camera closed before unlocking completed.",
+                "tip": "Click Try Again when ready.",
+            }
+
+        camera_stage.run_webcam_dialog(f"Unlock Folder — {locked.name}", wf, _act, _ok, _cancel)
 
 
 def _show_flash() -> None:
@@ -222,6 +324,16 @@ def render(wf) -> None:
         if r1.button("Try Again", type="primary", width="stretch", key="lock_retry_last"):
             if last_err["action"] == "lock":
                 _do_lock(wf, user, last_err["path"], last_err["delete_original"])
+            elif last_err["action"] == "lock_folder":
+                _do_lock_folder(wf, user, last_err["path"], last_err["delete_original"])
+            elif last_err["action"] == "unlock_folder":
+                _do_unlock_folder(
+                    wf,
+                    user,
+                    Path(last_err["locked"]),
+                    last_err["open_after"],
+                    listed=last_err.get("listed"),
+                )
             else:
                 _do_unlock(
                     wf,
@@ -287,6 +399,23 @@ def render(wf) -> None:
                 else:
                     _do_lock(wf, user, picked, delete_original)
 
+        if c2.button("Lock Folder", width="stretch", key="lock_folder_btn"):
+            try:
+                picked_dir = state.browse_folder("Choose a folder to lock")
+            except RuntimeError as exc:
+                _log_ui_error(wf, user, f"folder picker error (lock): {exc}")
+                theme.card_error("Could not open the Windows folder dialog", str(exc))
+                picked_dir = ""
+            if picked_dir:
+                try:
+                    from crypto.folder_lock import validate_folder_for_lock
+                    validate_folder_for_lock(picked_dir)
+                except Exception as exc:
+                    _log_ui_error(wf, user, f"folder validation failed ({Path(picked_dir).name}): {exc}")
+                    theme.card_error("Cannot lock this folder — Folder was NOT locked", str(exc))
+                else:
+                    _do_lock_folder(wf, user, picked_dir, delete_original)
+
     # Locked files list with one-click unlock
     st.subheader("Your protected files")
     items = state.user_locked_entries(wf, user)
@@ -299,7 +428,8 @@ def render(wf) -> None:
         for idx, entry in enumerate(items):
             locked = Path(entry["locked"])
             orig = Path(entry["original"])
-            ext = orig.suffix.upper().lstrip(".") or "FILE"
+            is_folder = locked.name.endswith(".folder.locked")
+            ext = "FOLDER" if is_folder else (orig.suffix.upper().lstrip(".") or "FILE")
             exists = locked.is_file()
             size_txt = _format_size(locked) if exists else ""
             meta_parts = [f"Locked {entry['when']}"]
@@ -319,8 +449,11 @@ def render(wf) -> None:
                 if exists:
                     status_col.markdown(theme.badge("Locked", "warn"), unsafe_allow_html=True)
                     if action.button("Unlock", type="primary", width="stretch", key=f"unlock_{idx}_{entry['locked']}"):
-                        out = state.free_output_path(orig)
-                        _do_unlock(wf, user, locked, out, open_after, listed=entry["locked"])
+                        if is_folder:
+                            _do_unlock_folder(wf, user, locked, open_after, listed=entry["locked"])
+                        else:
+                            out = state.free_output_path(orig)
+                            _do_unlock(wf, user, locked, out, open_after, listed=entry["locked"])
                 else:
                     status_col.markdown(theme.badge("File Missing", "err"), unsafe_allow_html=True)
                     if action.button("Remove", width="stretch", key=f"drop_{idx}_{entry['locked']}"):
@@ -338,11 +471,31 @@ def render(wf) -> None:
                 picked = ""
             if picked:
                 p = Path(picked)
-                target = p.with_suffix("") if p.suffix == ".locked" else p.with_name(p.name + ".unlocked")
-                _do_unlock(wf, user, p, state.free_output_path(target), open_after)
+                if p.name.endswith(".folder.locked"):
+                    _do_unlock_folder(wf, user, p, open_after)
+                else:
+                    target = p.with_suffix("") if p.suffix == ".locked" else p.with_name(p.name + ".unlocked")
+                    _do_unlock(wf, user, p, state.free_output_path(target), open_after)
+
+        if st.button("Unlock Folder (.folder.locked)", key="pick_locked_folder"):
+            try:
+                picked_f = state.browse_file("Choose a locked folder (.folder.locked)", locked_only=True)
+            except RuntimeError as exc:
+                _log_ui_error(wf, user, f"file picker error (unlock folder): {exc}")
+                theme.card_error("Could not open the Windows file dialog", str(exc))
+                picked_f = ""
+            if picked_f:
+                pf = Path(picked_f)
+                if not pf.name.endswith(".folder.locked"):
+                    theme.card_error(
+                        "Not a locked folder archive",
+                        f"'{pf.name}' does not end with '.folder.locked'. Use 'Browse for .locked File' for single files.",
+                    )
+                else:
+                    _do_unlock_folder(wf, user, pf, open_after)
 
     theme.privacy_banner()
 
     modal_cfg = st.session_state.get("_fv_modal")
-    if isinstance(modal_cfg, dict) and modal_cfg.get("action") in ("lock", "unlock"):
+    if isinstance(modal_cfg, dict) and modal_cfg.get("action") in ("lock", "unlock", "lock_folder", "unlock_folder"):
         _open_vault_modal(wf, modal_cfg)

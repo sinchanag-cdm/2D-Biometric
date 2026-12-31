@@ -5,6 +5,7 @@ OTP is used ONLY at registration; unlock and lock are face-only.
 """
 import hashlib
 import hmac
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,12 @@ FACE_MAX_FAILURES = 3
 FACE_LOCKOUT_SECONDS = 90   # 1.5 minutes wait after repeated failed face attempts
 
 from crypto.file_lock import WrongKeyError, lock_file, unlock_file
+from crypto.folder_lock import (
+    lock_folder_archive,
+    unlock_folder_archive,
+    validate_folder_for_lock,
+    verify_folder_matches_manifest,
+)
 from otp.service import OTPService
 from storage.db import Database
 from storage.logs import Logger
@@ -301,6 +308,80 @@ class Workflow:
         locked_p, out_p = Path(locked_path), Path(out)
         if out_p.is_file() and locked_p.resolve() != out_p.resolve():
             locked_p.unlink(missing_ok=True)
+        self.db.remove_locked_file(uid, str(locked_path))
+        self.log.log_unlock_ok(uid, name, username=username)
+        return out
+
+    def lock_folder(self, username: str, folder_path, out_dir=None, delete_original: bool = True) -> Path:
+        """Validate, face-authenticate once, encrypt folder to .folder.locked, record in DB, then remove original."""
+        src, manifest = validate_folder_for_lock(folder_path)
+        name = src.name
+        user_row = self.db.get_user(username)
+        uid_hint = user_row["id"] if user_row else None
+
+        self.log.log_lock_request(uid_hint, name, username=username)
+        try:
+            uid, key = self._authenticate(username, fail_event="LOCK_FAIL")
+        except LockedOutError as exc:
+            raise LockedOutError(f"{exc}. Folder was NOT locked.") from exc
+        except AuthError as exc:
+            raise AuthError(f"{exc}. Folder was NOT locked.") from exc
+
+        try:
+            locked, nonce, checked_manifest = lock_folder_archive(
+                src, key, out_dir=out_dir, manifest=manifest
+            )
+        except Exception as exc:
+            self.log.log_lock_fail(uid, f"{name}: {exc}", username=username, ts=self.clock())
+            raise type(exc)(f"{exc}. Folder was NOT locked.") from exc
+
+        # Record in DB BEFORE deleting the original folder
+        self.db.add_locked_file(uid, name, str(locked), nonce)
+
+        # Re-check live folder against manifest just before deletion
+        try:
+            verify_folder_matches_manifest(src, checked_manifest)
+        except Exception as exc:
+            Path(locked).unlink(missing_ok=True)
+            self.db.remove_locked_file(uid, str(locked))
+            self.log.log_lock_fail(uid, f"{name}: {exc}", username=username, ts=self.clock())
+            raise
+
+        if delete_original and Path(locked).is_file() and Path(locked).stat().st_size > 0:
+            try:
+                shutil.rmtree(src)
+            except OSError as exc:
+                self.log.log_app_error(
+                    uid,
+                    f"could not remove original folder ({name}): {exc}",
+                    username=username,
+                )
+                raise OSError(
+                    f"Verified encrypted archive '{Path(locked).name}' was saved and recorded, "
+                    f"but could not remove original folder '{name}': {exc}. "
+                    f"Both the original folder and '{Path(locked).name}' remain."
+                ) from exc
+
+        self.log.log_lock_file(uid, name, username=username)
+        return locked
+
+    def unlock_folder(self, username: str, locked_path, out_dir=None) -> Path:
+        """Face-authenticate once, decrypt .folder.locked to staging, verify, move into place, then clean up."""
+        name = Path(locked_path).name
+        user_row = self.db.get_user(username)
+        self.log.log_unlock_request(user_row["id"] if user_row else None, name, username=username)
+        try:
+            uid, key = self._authenticate(username)
+        except LockedOutError as exc:
+            self.log.log_unlock_denied(user_row["id"] if user_row else None, f"{name}: {exc}", username=username)
+            raise
+        try:
+            out = unlock_folder_archive(locked_path, key, out_dir=out_dir)
+        except WrongKeyError:
+            self._fail(uid, "wrong key for this file")
+        except Exception as exc:
+            self.log.log_app_error(uid, f"unlock folder error ({name}): {exc}", username=username)
+            raise
         self.db.remove_locked_file(uid, str(locked_path))
         self.log.log_unlock_ok(uid, name, username=username)
         return out

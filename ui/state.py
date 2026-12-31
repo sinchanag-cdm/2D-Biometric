@@ -17,6 +17,15 @@ _PICKER_SCRIPT = (
     "print(filedialog.askopenfilename(title={title!r}, filetypes={types!r}))\n"
 )
 
+_FOLDER_PICKER_SCRIPT = (
+    "import tkinter as tk\n"
+    "from tkinter import filedialog\n"
+    "root = tk.Tk()\n"
+    "root.withdraw()\n"
+    "root.attributes('-topmost', True)\n"
+    "print(filedialog.askdirectory(title={title!r}, mustexist=True))\n"
+)
+
 
 def mode() -> str:
     """Stub and real-face modes keep separate databases and file lists."""
@@ -179,6 +188,19 @@ def browse_file(title: str, locked_only: bool = False) -> str:
     if run.returncode != 0:
         lines = run.stderr.strip().splitlines()
         raise RuntimeError(lines[-1] if lines else "Could not open file dialog")
+    return run.stdout.strip()
+
+
+def browse_folder(title: str = "Choose a folder to lock") -> str:
+    """Open the native Windows folder picker in an isolated subprocess."""
+    run = subprocess.run(
+        [sys.executable, "-c", _FOLDER_PICKER_SCRIPT.format(title=title)],
+        capture_output=True,
+        text=True,
+    )
+    if run.returncode != 0:
+        lines = run.stderr.strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else "Could not open folder dialog")
     return run.stdout.strip()
 
 

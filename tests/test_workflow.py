@@ -449,3 +449,107 @@ def test_admin_delete_user_requires_pin_blocks_locked_files_and_isolates_reused_
     assert len(mine) == 1
     assert mine[0]["event"] == "REGISTER"
     db.close()
+
+
+def test_workflow_lock_and_unlock_folder_with_one_scan_and_reenroll_block(tmp_path):
+    wf, db, face, live, _ = setup(tmp_path)
+    uid = db.get_user("alice")["id"]
+
+    # Register bob with different face
+    face["emb"] = B
+    wf.register("bob")
+
+    folder = tmp_path / "WorkFolder"
+    (folder / "nested").mkdir(parents=True)
+    (folder / "empty_sub").mkdir()
+    (folder / "a.txt").write_text("alpha", encoding="utf-8")
+    (folder / "nested" / "empty.txt").write_bytes(b"")
+
+    # One face scan locks the entire folder
+    scan_calls = {"n": 0}
+    orig_get = wf.backend.get_embedding
+
+    def counted_emb():
+        scan_calls["n"] += 1
+        return orig_get()
+
+    wf.backend.get_embedding = counted_emb
+    face["emb"] = A_NOISY
+    locked = wf.lock_folder("alice", folder)
+    assert scan_calls["n"] == 1
+    assert locked.name == "WorkFolder.folder.locked"
+    assert locked.is_file()
+    assert not folder.exists()
+    assert len(db.list_locked_files(uid)) == 1
+
+    # Re-enrollment must stay blocked while locked folder exists
+    with pytest.raises(AuthError, match="locked files"):
+        wf.reenroll("alice")
+
+    # Unauthorized user (bob) cannot unlock alice's locked folder
+    face["emb"] = B
+    with pytest.raises(AuthError):
+        wf.unlock_folder("bob", locked)
+    assert locked.is_file()
+
+    # Wrong face for alice fails
+    with pytest.raises(AuthError):
+        wf.unlock_folder("alice", locked)
+    assert locked.is_file()
+
+    # Alice unlocks with one scan -> restores nested + empty files/dirs and removes .folder.locked
+    face["emb"] = A_NOISY
+    restored = wf.unlock_folder("alice", locked)
+    assert scan_calls["n"] == 4
+    assert restored == folder
+    assert (restored / "empty_sub").is_dir()
+    assert (restored / "a.txt").read_text(encoding="utf-8") == "alpha"
+    assert (restored / "nested" / "empty.txt").read_bytes() == b""
+    assert not locked.exists()
+    assert len(db.list_locked_files(uid)) == 0
+    db.close()
+
+
+def test_workflow_lock_folder_records_db_before_delete_and_handles_manifest_change_or_rmtree_fail(tmp_path, monkeypatch):
+    import shutil
+    wf, db, face, live, _ = setup(tmp_path)
+    uid = db.get_user("alice")["id"]
+
+    # Case 1: Folder changes right before deletion -> stops, keeps original, cleans .folder.locked + DB
+    f1 = tmp_path / "ChangingDir"
+    f1.mkdir()
+    (f1 / "doc.txt").write_text("v1", encoding="utf-8")
+
+    def mutate_before_verify(src_p, _manifest):
+        (src_p / "extra.txt").write_text("new", encoding="utf-8")
+        from crypto.folder_lock import verify_folder_matches_manifest as real_verify
+        return real_verify(src_p, _manifest)
+
+    monkeypatch.setattr("app.workflow.verify_folder_matches_manifest", mutate_before_verify)
+    with pytest.raises(RuntimeError, match="changed while locking"):
+        wf.lock_folder("alice", f1)
+    assert f1.is_dir()
+    assert (f1 / "extra.txt").exists()
+    assert not (tmp_path / "ChangingDir.folder.locked").exists()
+    assert len(db.list_locked_files(uid)) == 0
+
+    # Case 2: Deleting original fails partway -> DB was already recorded, verified .folder.locked & entry kept
+    monkeypatch.undo()
+    f2 = tmp_path / "LockedOpenDir"
+    f2.mkdir()
+    (f2 / "doc.txt").write_text("keep", encoding="utf-8")
+
+    seen_in_db_at_rmtree = {"count": 0}
+
+    def fail_rmtree(_path):
+        seen_in_db_at_rmtree["count"] = len(db.list_locked_files(uid))
+        raise OSError("file in use by another process")
+
+    monkeypatch.setattr(shutil, "rmtree", fail_rmtree)
+    with pytest.raises(OSError, match="Both the original folder and 'LockedOpenDir.folder.locked' remain"):
+        wf.lock_folder("alice", f2)
+    assert seen_in_db_at_rmtree["count"] == 1
+    assert f2.is_dir()
+    assert (tmp_path / "LockedOpenDir.folder.locked").is_file()
+    assert len(db.list_locked_files(uid)) == 1
+    db.close()

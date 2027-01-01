@@ -200,7 +200,7 @@ def run_benchmark(runs: int = 10, real: bool = False) -> List[Dict]:
                 note="SHA-256 stub",
             ))
 
-            ch = LivenessChallenge(challenge="blink")
+            ch = LivenessChallenge(("blink", "turn_left"))
             rows.append(_time_stage(
                 "Liveness (user-dependent, stub)",
                 lambda: ch.update(stub_lm, (480, 640, 3)),

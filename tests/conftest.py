@@ -25,3 +25,9 @@ def fast_scrypt(monkeypatch):
 def private_challenge_file(tmp_path, monkeypatch):
     from liveness import liveness
     monkeypatch.setattr(liveness, "LAST_CHALLENGE_FILE", tmp_path / "last_challenge.txt")
+
+
+@pytest.fixture(autouse=True)
+def private_liveness_log(tmp_path, monkeypatch):
+    from app import face_backend
+    monkeypatch.setattr(face_backend, "LIVENESS_LOG", tmp_path / "liveness.log")

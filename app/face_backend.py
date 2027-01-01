@@ -1,19 +1,22 @@
 """The real FaceBackend for app/workflow.py: webcam + liveness + embeddings + face key.
 
 The workflow calls liveness_check() and then get_embedding(). Both use the SAME open
-camera, one straight after the other, so the person who did the blink/head turn is
-the person whose face is checked.
+camera, one straight after the other. Pictures are also kept from the moments the person
+turned their head and blinked. If those show somebody else than the pictures used for the
+match, a person did the movements and then held up a photo: the check fails.
 
 on_frame(frame, text) is called for every camera frame, so the UI can show a preview
 and the instruction ("Blink your eyes", "Hold still ...").
 """
 import threading
 import time
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 
-from app.workflow import AuthError, FaceBackend
-from face import detect, embed, face_key, fuzzy
+from app.workflow import AuthError, FaceBackend, LivenessError
+from face import detect, embed, face_key, fuzzy, match_model
 from face.camera import open_camera, read_frame
 from face.detect import aligned_crop, analyze_frame, get_landmarks
 from liveness.liveness import (
@@ -33,6 +36,22 @@ NEUTRAL_MOUTH_MAX = 0.25
 STEADY_SECONDS = 0.5
 STEADY_MAX_MOVE = 0.03
 NOSE_TIP = 1
+
+# Is it the same person all the time? Similarity between two single pictures of ONE face check.
+SAME_PERSON = 0.40
+LIVENESS_LOG = Path("data") / "liveness.log"
+
+
+def write_log(line):
+    """data/liveness.log: why a check passed or failed. Numbers only, never a picture."""
+    try:
+        LIVENESS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        if LIVENESS_LOG.exists() and LIVENESS_LOG.stat().st_size > 200_000:
+            LIVENESS_LOG.unlink()
+        with LIVENESS_LOG.open("a", encoding="utf-8") as out:
+            out.write(f"{datetime.now():%d %b %H:%M:%S}  {line}\n")
+    except OSError:
+        pass
 
 
 def is_neutral_pose(landmarks, frame_shape) -> bool:
@@ -61,6 +80,10 @@ def warmup_real_backend() -> None:
         pass
     try:
         fuzzy.warmup()
+    except Exception:
+        pass
+    try:
+        match_model.warm_up()
     except Exception:
         pass
     try:
@@ -101,6 +124,7 @@ class CameraSession:
         self.clock = clock
         self.cap = None
         self.last_challenge = None
+        self.proofs = []          # (movement, picture of who did it), see _check_same_person
 
     def _emit(self, frame, text: str, reason: str | None = None) -> None:
         if reason is not None:
@@ -127,13 +151,36 @@ class CameraSession:
         warm_up(cap)                      # load MediaPipe before the timer starts
         ch = LivenessChallenge()
         self.last_challenge = ch.challenge
+        self.proofs = []
         while ch.status == "running":
             frame = read_frame(cap)
-            ch.update(get_landmarks(frame), frame.shape)
+            landmarks = get_landmarks(frame)
+            ch.update(landmarks, frame.shape)
+            if ch.proof:
+                self.proofs.append((ch.proof, match_model.align(frame, landmarks)))
             self._emit(frame, f"{ch.instruction}  ({ch.time_left():.0f}s)")
+        write_log(ch.numbers())
         if ch.status != "passed":
             self.close()
-        return ch.status == "passed"
+            if ch.normal is None:         # nobody sat there, so it is not a failed try
+                raise AuthError(ch.reason)
+            raise LivenessError(f"Liveness check: {ch.reason}")
+        return True
+
+    def _check_same_person(self, faces) -> list:
+        """Which pictures show the person who did the movements (True/False per picture).
+
+        Each picture is compared with the picture of EVERY movement, so there is no moment
+        to swap in a photo."""
+        who = match_model.embed_faces([crop for _name, crop in self.proofs])
+        scores = match_model.embed_faces(faces) @ who.T       # one row per picture
+        keep = scores.min(axis=1) >= SAME_PERSON              # one bad picture may be left out
+        write_log(f"same person: {keep.sum()} of {len(faces)} pictures  " + "  ".join(
+            f"{name} {low:.2f} to {high:.2f}" for (name, _), low, high
+            in zip(self.proofs, scores.min(axis=0), scores.max(axis=0))))
+        if keep.sum() < max(3, 0.6 * len(faces)):
+            raise LivenessError("Liveness check: the face changed - the same person must do all of it")
+        return keep.tolist()
 
     def _wait_for_neutral_steady(self, cap) -> None:
         """Wait until the user faces forward with mouth closed and holds steady."""
@@ -173,7 +220,7 @@ class CameraSession:
     def get_embedding(self):
         """Embeddings of several good frames, as a 2-D array (one row per frame)."""
         cap = self._camera()
-        crops, start = [], None
+        crops, faces, start = [], [], None
         try:
             self._wait_for_neutral_steady(cap)
             start = self.clock()
@@ -183,6 +230,8 @@ class CameraSession:
                 lm = info["landmarks"]
                 if info["ok"] and lm is not None and is_neutral_pose(lm, frame.shape):
                     crops.append(aligned_crop(frame, lm))
+                    if self.proofs:
+                        faces.append(match_model.align(frame, lm))
                 self._emit(
                     frame,
                     f"Hold still, look at the camera ({len(crops)}/{self.frames_needed})",
@@ -193,6 +242,8 @@ class CameraSession:
         if len(crops) < 3:
             raise AuthError("No clear face seen - check the light and look at the camera")
         self._emit(None, "Checking your face ...")
+        if self.proofs:
+            crops = [c for c, same in zip(crops, self._check_same_person(faces)) if same]
         return np.stack(embed.embed_crops(crops))
 
 

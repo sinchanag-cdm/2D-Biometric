@@ -186,8 +186,8 @@ def render(wf) -> None:
 
         st.markdown("#### Step 2 · Guided face scan")
         st.caption(
-            "When you click Start Face Enrollment, FaceVault will ask for one quick liveness movement "
-            "(such as blinking or turning your head) and then capture 7 clear frames."
+            "When you click Start Face Enrollment, FaceVault will ask for two quick movements "
+            "(a head turn, and a blink or an open mouth) and then capture 7 clear frames."
         )
 
         b1, b2 = st.columns([2, 1])

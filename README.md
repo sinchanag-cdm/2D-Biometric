@@ -2,7 +2,21 @@
 
 Passwordless facial-biometric authentication and AES-256-GCM file locking for Windows (CPU-only).
 
-## Windows Setup (Fresh Laptop)
+## Install on any Windows laptop (one click)
+
+1. On GitHub, click **Code > Download ZIP**, then right-click the zip and choose **Extract All**.
+2. Open the `installer` folder and double-click **Install FaceVault**.
+   If Windows shows a warning, click **More info**, then **Run anyway**.
+3. When it says **Done**, FaceVault opens in the browser. Next time, use the desktop icon.
+
+Python is not needed. It needs internet once and about 3 GB free. Each laptop keeps its own
+accounts in `%LOCALAPPDATA%\FaceVault\app\data`; do not delete that folder while files are locked.
+
+Every face check asks for a head turn and a blink or open mouth, in random order. This is made to
+refuse photos. It cannot stop a video of the right movements in the right order, or a good 3D mask.
+The same-person model (InsightFace w600k_r50) is for non-commercial research use only.
+
+## Developer setup (Windows)
 
 - **Python:** Python 3.13 (tested on `3.13.9`, 64-bit)
 - **Internet:** Required on the first run to install packages, download the MediaPipe face landmarker model, and download FaceNet weights (~90 MB) on first real-webcam use.

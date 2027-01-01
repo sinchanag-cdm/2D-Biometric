@@ -122,7 +122,7 @@ def main() -> None:
 
     st.sidebar.divider()
     st.sidebar.caption("Verification pipeline")
-    use_real = st.sidebar.checkbox("Use real face (webcam)", value=False, key="use_real")
+    use_real = st.sidebar.checkbox("Use real face (webcam)", value=os.environ.get("FACEVAULT_REAL_FACE") == "1", key="use_real")
     if not use_real:
         st.sidebar.checkbox("Stub: liveness passes", value=True, key="stub_liveness")
         st.sidebar.checkbox("Stub: face matches", value=True, key="stub_match")

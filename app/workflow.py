@@ -30,6 +30,10 @@ class AuthError(Exception):
     """Authentication failed (face mismatch, liveness, wrong key, unknown user)."""
 
 
+class LivenessError(AuthError):
+    """A photo, or a person who was swapped for a photo. Counts as a failed try."""
+
+
 class LockedOutError(AuthError):
     """Too many recent failed attempts."""
 
@@ -75,6 +79,10 @@ class Workflow:
                 raise AuthError("Liveness check failed")
             self.log.log_liveness_ok(None, "registration", username=username)
             embedding = self.backend.get_embedding()
+        except LivenessError as exc:
+            self.log.log_liveness_fail(None, f"registration: {exc}", username=username)
+            self.log.log_register(None, "liveness failed", ok=False, username=username)
+            raise
         except AuthError as exc:
             low = str(exc).lower()
             if "no clear face" in low or "no face" in low:
@@ -122,6 +130,10 @@ class Workflow:
                 raise AuthError("Liveness check failed")
             self.log.log_liveness_ok(uid, "re-enrollment", username=username)
             embedding = self.backend.get_embedding()
+        except LivenessError as exc:
+            self.log.log_liveness_fail(uid, f"re-enrollment: {exc}", username=username)
+            self.log.log_reenrol(uid, "liveness failed", ok=False, username=username)
+            raise
         except AuthError as exc:
             low = str(exc).lower()
             if "no clear face" in low or "no face" in low:
@@ -208,6 +220,12 @@ class Workflow:
 
         try:
             live_ok = self.backend.liveness_check()
+        except LivenessError as exc:
+            self.log.log_liveness_fail(uid, str(exc), username=username)
+            self._fail(uid, str(exc), fail_event=fail_event, username=username)
+        except AuthError as exc:          # nobody in front of the camera: not a failed try
+            self.log.log_face_not_detected(uid, str(exc), username=username)
+            raise
         except Exception as exc:
             self.log.log_app_error(uid, f"camera/liveness error: {exc}", username=username)
             raise
@@ -219,6 +237,9 @@ class Workflow:
 
         try:
             embedding = self.backend.get_embedding()
+        except LivenessError as exc:      # the person was swapped for a photo
+            self.log.log_liveness_fail(uid, str(exc), username=username)
+            self._fail(uid, str(exc), fail_event=fail_event, username=username)
         except AuthError as exc:
             low = str(exc).lower()
             if "no clear face" in low or "no face" in low:

@@ -1,6 +1,23 @@
+[server]
+enableStaticServing = true
+
 [theme]
 base = "light"
-primaryColor = "#1d4ed8"
-backgroundColor = "#f4f7fb"
-secondaryBackgroundColor = "#e9eef7"
-textColor = "#0f172a"
+primaryColor = "#1F4FD8"
+backgroundColor = "#EEF2FB"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#14213D"
+font = "Figtree, 'Segoe UI', sans-serif"
+baseRadius = "0.7rem"
+
+[[theme.fontFaces]]
+family = "Figtree"
+url = "app/static/figtree-latin-wght-normal.woff2"
+weight = "300 900"
+unicodeRange = "U+0000-00FF, U+2013-2026, U+20B9"
+
+[[theme.fontFaces]]
+family = "Figtree"
+url = "app/static/figtree-latin-ext-wght-normal.woff2"
+weight = "300 900"
+unicodeRange = "U+0100-02FF, U+1E00-1EFF"

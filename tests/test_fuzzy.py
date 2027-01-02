@@ -81,3 +81,17 @@ def test_bit_error_rate(rng):
     same = fuzzy.bit_error_rate(*frames_of(me, rng, 2))
     diff = fuzzy.bit_error_rate(me, other)
     assert same < 0.2 < 0.35 < diff
+
+
+def test_fast_code_is_the_same_as_galois(rng):
+    """Faces registered with the galois version must keep opening their files."""
+    fast, slow = fuzzy._code(127, 15), fuzzy._Galois(127, 15)
+    assert fast.t == slow.t == 27
+    for flips in [*range(0, 32), 45, 63] * 3:
+        message = rng.integers(0, 2, 15, dtype=np.uint8)
+        word = fast.encode(message)
+        assert (word == slow.encode(message)).all()
+        word[rng.choice(127, flips, replace=False)] ^= 1
+        (m1, n1), (m2, n2) = fast.decode(word), slow.decode(word)
+        assert n1 == n2 and (n1 < 0 or (m1 == m2).all())
+        assert n1 == flips or flips > 27

@@ -1,7 +1,7 @@
 """SQLite storage layer for the face-key system.
 
 Stores only non-secret / public material:
-  - fuzzy-extractor helper data + salt + key-check hash
+  - fuzzy-extractor helper data (encrypted with data/device.key, see app/workflow.py) + salt + key-check hash
   - OTP secrets (HOTP/TOTP)
   - locked-file metadata
   - audit log
@@ -12,11 +12,25 @@ import json
 import sqlite3
 import threading
 import time
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
 DEFAULT_DB_PATH = Path("data") / "app.db"
+
+
+class UsernameTaken(ValueError, sqlite3.IntegrityError):
+    """Somebody has this username already, perhaps with other capital letters."""
+    def __init__(self):
+        super().__init__("This username is already taken. Please choose another username.")
+
+
+def username_key(username: str) -> str:
+    """What makes two usernames the same: capitals, spaces around and between, and look-alike
+    ways to type one letter (full-width, composed accents) don't count."""
+    return " ".join(unicodedata.normalize("NFKC", username).casefold().split())
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,6 +83,33 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 
+CREATE TABLE IF NOT EXISTS backup_passwords (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    salt       BLOB NOT NULL,
+    wrapped    BLOB NOT NULL,   -- the file key, encrypted with the password (crypto/backup_password.py)
+    created_at REAL NOT NULL,
+    own        INTEGER NOT NULL DEFAULT 0    -- 1: the person chose it. 0: an earlier version made it
+);
+
+CREATE TABLE IF NOT EXISTS open_items (
+    temp_path   TEXT PRIMARY KEY,    -- the unlocked copy in data/open, see app/open_items.py
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    locked_path TEXT NOT NULL,       -- the locked file, which stays until the new one is safe
+    original    TEXT NOT NULL,       -- where it was before it was locked the first time
+    sealed_key  BLOB NOT NULL,       -- the file key, encrypted with data/device.key, until it is locked again
+    fingerprint BLOB NOT NULL,       -- keyed hash of the content, to see if it was changed
+    opened_at   REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS check_times (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    purpose TEXT NOT NULL,           -- register, check or open
+    ok      INTEGER NOT NULL,
+    seconds REAL NOT NULL,           -- camera on until the answer, movements included
+    compare REAL NOT NULL,           -- only recognising the face and getting the key
+    ts      REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS vault_records (
     folder_id   TEXT PRIMARY KEY,
     record_json TEXT NOT NULL,
@@ -92,6 +133,7 @@ class Database:
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA secure_delete = ON")      # replaced face data is overwritten in the file
         self._conn.executescript(SCHEMA)
 
         cols = [r["name"] for r in self._conn.execute("PRAGMA table_info(otp_secrets)")]
@@ -100,7 +142,29 @@ class Database:
                 "ALTER TABLE otp_secrets ADD COLUMN last_step INTEGER NOT NULL DEFAULT -1")
             self._conn.commit()
 
+        cols = [r["name"] for r in self._conn.execute("PRAGMA table_info(backup_passwords)")]
+        if "own" not in cols:
+            self._conn.execute("ALTER TABLE backup_passwords ADD COLUMN own INTEGER NOT NULL DEFAULT 0")
+            self._conn.commit()
+
+        self._migrate_usernames()
         self._migrate_audit_log()
+
+    def _migrate_usernames(self) -> None:
+        """One account per name without looking at capitals, enforced by the database itself.
+
+        Accounts of earlier versions are never changed or removed. If two of them differ only in
+        capitals (Priya, priya), both keep working, and no third one can be added."""
+        with self._tx() as c:
+            if "username_key" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:
+                c.execute("ALTER TABLE users ADD COLUMN username_key TEXT")
+            seen = {r["username_key"] for r in c.execute("SELECT username_key FROM users")}
+            for row in c.execute("SELECT id, username FROM users WHERE username_key IS NULL ORDER BY id").fetchall():
+                key = username_key(row["username"])
+                if key not in seen:
+                    seen.add(key)
+                    c.execute("UPDATE users SET username_key = ? WHERE id = ?", (key, row["id"]))
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_account_per_name ON users(username_key)")
 
     def _migrate_audit_log(self) -> None:
         """Non-destructive migration: add snapshot/status columns and backfill missing NULLs."""
@@ -146,16 +210,40 @@ class Database:
     # ---------- users ----------
     def add_user(self, username: str) -> int:
         with self._tx() as c:
-            cur = c.execute(
-                "INSERT INTO users (username, created_at) VALUES (?, ?)",
-                (username, time.time()),
-            )
-            return cur.lastrowid
+            return self._insert_user(c, username)
+
+    @staticmethod
+    def _insert_user(c, username: str) -> int:
+        if not username_key(username):
+            raise ValueError("Type a username first.")
+        try:
+            return c.execute("INSERT INTO users (username, username_key, created_at) VALUES (?, ?, ?)",
+                             (username, username_key(username), time.time())).lastrowid
+        except sqlite3.IntegrityError as exc:
+            raise UsernameTaken() from exc
+
+    def add_account(self, username: str, make_template, otp=None) -> int:
+        """A user with their face data, both or neither. make_template(user_id) ->
+        (helper_data, salt, key_check). otp: (kind, secret)."""
+        with self._tx() as c:
+            user_id = self._insert_user(c, username)
+            c.execute("INSERT INTO face_templates (user_id, helper_data, salt, key_check, created_at) "
+                      "VALUES (?, ?, ?, ?, ?)", (user_id, *make_template(user_id), time.time()))
+            if otp is not None:
+                c.execute("INSERT INTO otp_secrets (user_id, kind, secret, counter) VALUES (?, ?, ?, 0)",
+                          (user_id, otp[0].upper(), otp[1]))
+            return user_id
+
+    def name_taken(self, username: str) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM users WHERE username_key = ? OR username = ?",
+                                      (username_key(username), username)).fetchone() is not None
 
     def get_user(self, username: str) -> Optional[sqlite3.Row]:
-        return self._conn.execute(
-            "SELECT * FROM users WHERE username = ?", (username,)
-        ).fetchone()
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM users WHERE username = ?", (username,)
+            ).fetchone()
 
     def delete_user(self, user_id: int) -> None:
         with self._tx() as c:
@@ -172,16 +260,46 @@ class Database:
                 (user_id, helper_data, salt, key_check, time.time()),
             )
 
+    def replace_helper(self, user_id: int, helper_data: bytes, old: bytes) -> bool:
+        """Store the same account's face data in another form. The key and its check stay as they are.
+        False if it isn't `old` any more: somebody else changed it meanwhile."""
+        with self._tx() as c:
+            return c.execute("UPDATE face_templates SET helper_data = ? WHERE user_id = ? AND helper_data = ?",
+                             (helper_data, user_id, old)).rowcount == 1
+
+    def vacuum(self) -> None:
+        with self._lock:
+            self._conn.execute("VACUUM")
+
     def get_template(self, user_id: int) -> Optional[sqlite3.Row]:
-        return self._conn.execute(
-            "SELECT * FROM face_templates WHERE user_id = ?", (user_id,)
-        ).fetchone()
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM face_templates WHERE user_id = ?", (user_id,)
+            ).fetchone()
 
     def list_templates(self):
         with self._lock:
             return self._conn.execute(
                 "SELECT user_id, helper_data, salt, key_check FROM face_templates ORDER BY user_id ASC"
             ).fetchall()
+
+    # ---------- backup passwords ----------
+    def save_backup(self, user_id: int, salt: bytes, wrapped: bytes) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO backup_passwords (user_id, salt, wrapped, created_at, own) VALUES (?, ?, ?, ?, 1)",
+                (user_id, salt, wrapped, time.time()),
+            )
+
+    def delete_backup(self, user_id: int) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM backup_passwords WHERE user_id = ?", (user_id,))
+
+    def get_backup(self, user_id: int) -> Optional[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM backup_passwords WHERE user_id = ?", (user_id,)
+            ).fetchone()
 
     # ---------- OTP secrets ----------
     def save_otp_secret(self, user_id: int, kind: str, secret: str) -> None:
@@ -239,10 +357,11 @@ class Database:
             return cur.lastrowid
 
     def list_locked_files(self, user_id: int):
-        return self._conn.execute(
-            "SELECT * FROM locked_files WHERE user_id = ? ORDER BY created_at DESC",
-            (user_id,),
-        ).fetchall()
+        with self._lock:
+            return self._conn.execute(
+                "SELECT * FROM locked_files WHERE user_id = ? ORDER BY created_at DESC",
+                (user_id,),
+            ).fetchall()
 
     def remove_locked_file(self, user_id: int, locked_path: str) -> None:
         with self._tx() as c:
@@ -251,6 +370,36 @@ class Database:
                 (user_id, str(locked_path)),
             )
 
+
+    # ---------- unlocked copies that are in use ----------
+    def add_open_item(self, temp_path, user_id: int, locked_path, original, sealed_key: bytes,
+                      fingerprint: bytes) -> None:
+        with self._tx() as c:
+            c.execute("INSERT INTO open_items VALUES (?, ?, ?, ?, ?, ?, ?)",
+                      (str(temp_path), user_id, str(locked_path), str(original), sealed_key, fingerprint, time.time()))
+
+    def get_open_item(self, temp_path) -> Optional[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute("SELECT * FROM open_items WHERE temp_path = ?", (str(temp_path),)).fetchone()
+
+    def list_open_items(self, user_id: Optional[int] = None):
+        with self._lock:
+            return self._conn.execute("SELECT * FROM open_items WHERE ? IS NULL OR user_id = ? ORDER BY opened_at DESC",
+                                      (user_id, user_id)).fetchall()
+
+    def remove_open_item(self, temp_path) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM open_items WHERE temp_path = ?", (str(temp_path),))
+
+    # ---------- how long checks take (no names) ----------
+    def add_check_time(self, purpose: str, ok: bool, seconds: float, compare: float) -> None:
+        with self._tx() as c:
+            c.execute("INSERT INTO check_times (purpose, ok, seconds, compare, ts) VALUES (?, ?, ?, ?, ?)",
+                      (purpose, int(ok), seconds, compare, time.time()))
+
+    def check_times(self, limit: int = 500):
+        with self._lock:
+            return self._conn.execute("SELECT * FROM check_times ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
         # ---------- vault records (used by vault.py, see docs/interfaces.md) ----------
     def save_record(self, folder_id: str, record: dict) -> None:
@@ -294,7 +443,7 @@ class Database:
         fail_events = {
             "UNLOCK_FAIL", "UNLOCK_DENIED", "LIVENESS_FAIL", "LOCKED_OUT",
             "OTP_FAIL", "ATTEMPT_FAIL", "FACE_NOT_DETECTED", "LOCK_FAIL",
-            "AUTH_FAIL", "APP_ERROR", "ADMIN_ACCESS_FAIL", "REGISTER_FAIL",
+            "AUTH_FAIL", "APP_ERROR", "ADMIN_ACCESS_FAIL", "REGISTER_FAIL", "PASSWORD_FAIL",
         }
         resolved_status = status or ("Failed" if event in fail_events else "Success")
         event_ts = time.time() if ts is None else float(ts)

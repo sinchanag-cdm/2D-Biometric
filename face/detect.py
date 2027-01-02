@@ -23,8 +23,11 @@ from face.camera import open_camera, read_frame
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "face_landmarker.task"
 
 # Quality thresholds. Tune these on your own laptop with the live test below.
-MIN_BRIGHTNESS = 70          # average grey level of the face (0 = black, 255 = white)
-MAX_BRIGHTNESS = 200
+MIN_BRIGHTNESS = 18          # average grey level of the face (0 = black, 255 = white)
+DARK_FACE = 90               # darker than this: fix_light() brightens the face first
+FLAT_FACE = 145              # less contrast than this (washed out): fix_light() too
+FULL_CONTRAST = 170          # grey range of a well-lit face
+MAX_BRIGHTNESS = 235
 MIN_SHARPNESS = 25.0         # Laplacian variance; lower means blurrier
 MIN_FACE_WIDTH_RATIO = 0.20  # face must be at least 20% of the frame width
 EDGE_MARGIN = 0.01           # face must not touch the frame edge
@@ -107,8 +110,36 @@ def face_box(landmarks, frame_shape, margin=CROP_MARGIN):
     return x1, y1, x2, y2
 
 
-def analyze_frame(frame):
-    """Run every check and return a dictionary with the details."""
+def _face_grey(frame, landmarks):
+    x1, y1, x2, y2 = face_box(landmarks, frame.shape, margin=0)
+    crop = frame[y1:y2, x1:x2]
+    return cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.size else None
+
+
+def fix_light(frame, landmarks, grey=None):
+    """Brighten a face that is dark or washed out because of light BEHIND the person.
+
+    With a window or lamp in the background the webcam exposes for the background, so the
+    face goes dark. The detail is still there: stretch the face's own darkest and
+    brightest levels to the full range, then lift the middle tones. A face in normal
+    light is returned unchanged, so faces registered earlier keep working.
+    """
+    grey = _face_grey(frame, landmarks) if grey is None else grey
+    if grey is None:
+        return frame
+    low, high = np.percentile(grey, [1, 99])
+    if grey.mean() >= DARK_FACE and high - low >= FLAT_FACE:
+        return frame
+    curve = np.clip((np.arange(256) - low) / max(high - low, 20), 0, 1)
+    middle = np.clip(curve[grey].mean(), 0.02, 0.98)
+    gamma = np.clip(np.log(0.45) / np.log(middle), 0.45, 1.6)
+    return cv2.LUT(frame, (curve ** gamma * 255).astype(np.uint8))
+
+
+def analyze_frame(frame, landmarks=None):
+    """Run every check and return a dictionary with the details.
+
+    landmarks: of the one face in this frame, if they are known already (saves the slow part)."""
     info = {
         "ok": False,
         "reason": "no_face",
@@ -125,7 +156,7 @@ def analyze_frame(frame):
         info["ok"] = reason == "ok"
         return info
 
-    faces = _detect_all(frame)
+    faces = _detect_all(frame) if landmarks is None else [landmarks]
     if len(faces) == 0:
         return finish("no_face")
     if len(faces) > 1:
@@ -143,15 +174,18 @@ def analyze_frame(frame):
     if (xs.max() - xs.min()) < MIN_FACE_WIDTH_RATIO:
         return finish("face_too_small")
 
-    x1, y1, x2, y2 = box
-    crop = frame[y1:y2, x1:x2]
-    if crop.size == 0:
+    raw = _face_grey(frame, lm)
+    if raw is None:
         return finish("face_cut_off")
-
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    info["brightness"] = float(gray.mean())
+    info["brightness"] = float(raw.mean())       # what the camera really saw
+    # Sharpness is measured after fixing the light, and compared with the contrast that is there:
+    # a badly lit face is not a blurry one.
+    x1, y1, x2, y2 = box
+    gray = cv2.cvtColor(fix_light(frame[y1:y2, x1:x2], lm, raw), cv2.COLOR_BGR2GRAY)
+    low, high = np.percentile(gray, [1, 99])
+    contrast = min(1.0, max(high - low, 40) / FULL_CONTRAST)
     # Resize first so the sharpness number does not depend on how close you sit.
-    info["sharpness"] = float(cv2.Laplacian(cv2.resize(gray, (200, 200)), cv2.CV_64F).var())
+    info["sharpness"] = float(cv2.Laplacian(cv2.resize(gray, (200, 200)), cv2.CV_64F).var() / contrast ** 2)
 
     if info["brightness"] < MIN_BRIGHTNESS:
         return finish("too_dark")
@@ -243,4 +277,4 @@ def _live_test():
 
 
 if __name__ == "__main__":
-    _live_test()
+    _live_test()

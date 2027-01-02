@@ -17,8 +17,9 @@ def private_device_key(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def fast_scrypt(monkeypatch):
     """scrypt is slow on purpose; tests use a cheaper setting."""
-    from crypto import keys
+    from crypto import backup_password, keys
     monkeypatch.setattr(keys, "SCRYPT_N", 2 ** 10)
+    monkeypatch.setattr(backup_password, "SCRYPT_N", 2 ** 10)
 
 
 @pytest.fixture(autouse=True)

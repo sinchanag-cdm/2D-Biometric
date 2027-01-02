@@ -27,6 +27,10 @@ face_data/
 *.npy
 *.mp4
 
+# Unlocked copies while they are open, and what could not go back to its folder
+open_items*/
+kept_files/
+
 # Local vault data and anything locked during testing
 *.locked
 *.locked.tmp

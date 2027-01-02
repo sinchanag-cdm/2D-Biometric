@@ -41,7 +41,7 @@ def test_template_is_encrypted_and_key_not_stored(rng):
     data = json.loads(helper)
     assert key.hex() not in helper.decode()
     raw = np.float32(me).tobytes().hex()[:32]
-    assert raw not in data["template"]
+    assert raw not in helper.decode() and len(data["looks"]) == 1
 
 
 def test_other_laptop_cannot_use_template_fallback(rng, tmp_path, monkeypatch):
@@ -56,7 +56,7 @@ def test_template_only_mode(rng, monkeypatch):
     monkeypatch.setattr(face_key, "FACE_MODE", "template")
     me = new_person(rng)
     key, helper, salt = face_key.enroll_key(frames_of(me, rng, 10))
-    assert "fuzzy" not in json.loads(helper)
+    assert "fuzzy" not in json.loads(helper)["looks"][0]
     assert face_key.reproduce_key(frames_of(me, rng, 5), helper, salt) == key
 
 

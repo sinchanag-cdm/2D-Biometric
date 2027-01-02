@@ -40,21 +40,65 @@ VERSION = 1
 _lock = threading.Lock()
 
 
+class _Bch127:
+    """BCH(127, 15), with the same codewords as galois.BCH(127, 15), only much faster to start.
+
+    The galois library compiles itself at every start, which kept a laptop busy for many
+    seconds. This code is small enough to just try all 2^15 = 32768 codewords: two of them
+    differ in at least 55 bits, so at most one lies within 27 bits of the face."""
+    t = 27
+    GENERATOR = 0x121788A4B84B67E2A60BF923F08EB      # its degree is 127 - 15 = 112
+
+    def __init__(self):
+        rows = []
+        for i in range(BCH_K):                       # the codeword of each single message bit
+            word = rest = 1 << (BCH_N - 1 - i)
+            for bit in range(BCH_N - 1, BCH_N - BCH_K - 1, -1):
+                if rest >> bit & 1:
+                    rest ^= self.GENERATOR << (bit - (BCH_N - BCH_K))
+            rows.append([(word ^ rest) >> b & 1 for b in range(BCH_N - 1, -1, -1)])
+        self._rows = np.array(rows, dtype=np.uint8)
+        packed = np.packbits(self._rows, axis=1)
+        words = np.zeros((1, packed.shape[1]), dtype=np.uint8)
+        for row in packed:                           # word number i belongs to message number i
+            words = np.stack([words, words ^ row], axis=1).reshape(-1, packed.shape[1])
+        self._words = words
+
+    def encode(self, message) -> np.ndarray:
+        return (np.asarray(message, dtype=np.int64) @ self._rows % 2).astype(np.uint8)
+
+    def decode(self, noisy):
+        """(message, flipped bits), with -1 flipped bits if there were too many to correct."""
+        flipped = np.bitwise_count(self._words ^ np.packbits(noisy)).sum(axis=1)
+        best = int(flipped.argmin())
+        message = np.array([best >> b & 1 for b in range(BCH_K - 1, -1, -1)], dtype=np.uint8)
+        return message, int(flipped[best]) if flipped[best] <= self.t else -1
+
+
+class _Galois:
+    """Any other code size (only for experiments)."""
+    def __init__(self, n, k):
+        import galois
+        self._bits, self._code = galois.GF2, galois.BCH(n, k)
+        self.t = self._code.t
+
+    def encode(self, message):
+        return np.asarray(self._code.encode(self._bits(message)), dtype=np.uint8)
+
+    def decode(self, noisy):
+        message, flipped = self._code.decode(self._bits(noisy), errors=True)
+        return np.asarray(message, dtype=np.uint8), int(flipped)
+
+
 @lru_cache(maxsize=4)
 def _code(n: int, k: int):
-    import galois
-    return galois.BCH(n, k)
+    return _Bch127() if (n, k) == (BCH_N, BCH_K) else _Galois(n, k)
 
 
 def warmup(n: int = BCH_N, k: int = BCH_K) -> None:
-    """Pre-compile BCH encode and decode JIT kernels once in the background."""
-    import galois
-
+    """Make the code table once in the background."""
     with _lock:
-        code = _code(n, k)
-        msg = galois.GF2.Zeros(k)
-        cw = code.encode(msg)
-        code.decode(cw, errors=True)
+        _code(n, k)
 
 
 def correctable_bits(n: int = BCH_N, k: int = BCH_K) -> int:
@@ -93,8 +137,6 @@ def _blocks_for(dim: int, n: int) -> int:
 
 def enrol_embeddings(embeddings, n: int = BCH_N, k: int = BCH_K):
     """(helper_data bytes, key bytes) from a list of enrolment embeddings."""
-    import galois
-
     template = np.mean(np.stack(embeddings), axis=0)
     blocks = _blocks_for(template.size, n)
     dims = reliable_dims(template, blocks * n)
@@ -105,8 +147,7 @@ def enrol_embeddings(embeddings, n: int = BCH_N, k: int = BCH_K):
         secret_bits = np.frombuffer(os.urandom(blocks * k), dtype=np.uint8) & 1
         offsets = []
         for b in range(blocks):
-            message = galois.GF2(secret_bits[b * k:(b + 1) * k])
-            codeword = np.asarray(code.encode(message), dtype=np.uint8)
+            codeword = code.encode(secret_bits[b * k:(b + 1) * k])
             offsets.append(codeword ^ bits[b * n:(b + 1) * n])
 
     salt = os.urandom(16)
@@ -123,8 +164,6 @@ def enrol_embeddings(embeddings, n: int = BCH_N, k: int = BCH_K):
 
 def reproduce_embeddings(embeddings, helper_data: bytes):
     """Key, or None if the face is not close enough (or helper data is damaged)."""
-    import galois
-
     try:
         h = json.loads(helper_data)
         n, k, dims, total = h["n"], h["k"], h["dims"], h["bits"]
@@ -141,11 +180,11 @@ def reproduce_embeddings(embeddings, helper_data: bytes):
         code = _code(n, k)
         secret_parts = []
         for b in range(total // n):
-            noisy = galois.GF2((bits[b * n:(b + 1) * n] ^ offset[b * n:(b + 1) * n]).astype(np.uint8))
-            message, n_errors = code.decode(noisy, errors=True)
-            if int(n_errors) < 0:            # more flipped bits than the code can fix
+            noisy = bits[b * n:(b + 1) * n] ^ offset[b * n:(b + 1) * n]
+            message, n_errors = code.decode(noisy)
+            if n_errors < 0:            # more flipped bits than the code can fix
                 return None
-            secret_parts.append(np.asarray(message, dtype=np.uint8))
+            secret_parts.append(message)
 
     key = _derive(np.concatenate(secret_parts), salt)
     return key if keys.same(keys.check_value(key), check) else None

@@ -19,11 +19,13 @@ download_models.main()
 import cv2
 import streamlit
 import tkinter  # the Browse buttons need it
+import pypdfium2  # shows PDFs
 
 from face import detect, embed, fuzzy, match_model
 
 assert detect.get_landmarks(np.zeros((480, 640, 3), np.uint8)) is None
 assert embed.embed_crop(np.zeros((160, 160, 3), np.uint8)).shape == (128,)
+print("Fastest way to compare faces here:", match_model.tune())
 match_model.warm_up()
 fuzzy.warmup()
 print("All parts are working.")

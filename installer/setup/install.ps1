@@ -6,8 +6,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Source = Split-Path -Parent $PSScriptRoot      # the installer folder
 $AppSource = Split-Path -Parent $Source         # the project folder around it
-# Never copied: another laptop's faces and keys, secrets, and things this script makes itself.
-$Skip = '.git', '.env', 'venv', '.venv', 'data', 'models', 'build', 'dist', 'installer'
+# Never copied: another laptop's faces and keys, secrets, unlocked copies, and things this script makes itself.
+$Skip = '.git', '.env', 'venv', '.venv', 'data', 'models', 'build', 'dist', 'installer',
+    'open_items', 'open_items_demo', 'kept_files'
 $Dest = Join-Path $env:LOCALAPPDATA 'FaceVault'
 # The face model cannot be loaded from a path with non-English letters.
 if ($Dest -match '[^\x00-\x7F]') { $Dest = Join-Path $env:SystemDrive 'FaceVault' }
@@ -57,11 +58,22 @@ try {
     Check 'Installing the libraries'
 
     Step '4 of 5  Copying FaceVault'
+    # Accounts, keys and lists as they were before this version, in case anything goes wrong.
+    $Data = Join-Path $Dest 'app\data'
+    $Kept = Join-Path $Dest 'data_before_final'
+    if ((Test-Path $Data) -and -not (Test-Path $Kept)) {
+        $half = "$Kept.part"
+        if (Test-Path $half) { Remove-Item $half -Recurse -Force }
+        Copy-Item -Path $Data -Destination $half -Recurse -Force
+        Rename-Item -Path $half -NewName 'data_before_final'
+        Write-Host "A copy of your accounts and keys is in $Kept"
+    }
     $AppDest = Join-Path $Dest 'app'
     New-Item -ItemType Directory -Force -Path $AppDest | Out-Null
     Get-ChildItem -LiteralPath $AppSource -Force | Where-Object { $Skip -notcontains $_.Name } |
         Copy-Item -Destination $AppDest -Recurse -Force
     Copy-Item -Path (Join-Path $Source 'setup') -Destination $Dest -Recurse -Force
+    Copy-Item -Path (Join-Path $Source 'Set admin PIN.bat') -Destination $Dest -Force
 
     Step '5 of 5  Getting the face models and checking everything'
     & $Py (Join-Path $Dest 'setup\selftest.py')

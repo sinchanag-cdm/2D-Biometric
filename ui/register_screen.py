@@ -1,286 +1,179 @@
-"""User registration and guided face enrollment screen."""
-import time
+"""Create an account: a name, one face scan and a password that the person chooses."""
+import html
 
 import streamlit as st
 
-from app.workflow import AuthError
+from app.workflow import LONGEST_NAME, NAME_TAKEN
+from crypto import backup_password
 from ui import camera_stage, state, theme
 
-
-def _preview_alignment(seconds: float = 4.0) -> None:
-    """Short non-persistent camera preview to check lighting and oval alignment."""
-    from face.camera import open_camera, read_frame
-    from face.detect import analyze_frame
-
-    stage_box = st.container()
-    camera_stage.mount_camera_stage(stage_box)
-    cap = None
-    try:
-        cap = open_camera()
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            frame = read_frame(cap)
-            info = analyze_frame(frame)
-            hint, _ = camera_stage.friendly_quality_hint(info.get("reason", "no_face"))
-            # Reuse camera_stage preview with oval guide
-            img_ph = st.session_state.get("_cam_img")
-            hint_ph = st.session_state.get("_cam_hint")
-            banner_ph = st.session_state.get("_cam_banner")
-            if banner_ph is not None:
-                banner_ph.markdown(
-                    '<div class="fv-hint fv-hint-info"><span><b>Alignment preview</b> — center your face in the oval</span></div>',
-                    unsafe_allow_html=True,
-                )
-            if hint_ph is not None:
-                cls = "fv-hint-ok" if info.get("ok") else "fv-hint-warn"
-                hint_ph.markdown(f'<div class="fv-hint {cls}"><span>{hint}</span></div>', unsafe_allow_html=True)
-            if img_ph is not None:
-                tone = "ok" if info.get("ok") else "warn"
-                view = camera_stage.annotate_preview(frame, stage="looking", tone=tone)
-                img_ph.image(view, channels="BGR", width="stretch")
-            time.sleep(0.18)
-    finally:
-        if cap is not None:
-            cap.release()
-        camera_stage.clear_camera_stage()
+_TITLES = {
+    "new": ("Now choose a password", "Your face is saved. The password opens your files if the camera ever "
+                                     "doesn't recognise you."),
+    "first": ("Choose a password", "It opens your files if the camera ever doesn't recognise you."),
+    "old": ("Choose your own password", "FaceVault made your password before. Now you can choose it yourself. "
+                                        "The old one works until you save a new one."),
+    "forgot": ("Choose a new password", "Your face was recognised. The old password works until you save the new one."),
+    "changed": ("Choose a new password", "The old one works until you save the new one."),
+}
+_REQUIRED = ("new", "first")       # without it there is no second way to the files
+_FIRST = (*_REQUIRED, "forgot")    # nothing else of the app is shown before this is done
 
 
-def _open_register_modal(wf, modal_cfg: dict) -> None:
-    username = modal_cfg["username"]
-    kind = modal_cfg["kind"]
-    is_reenroll = bool(modal_cfg.get("reenroll"))
-
-    def _action():
-        spinner_msg = (
-            "Camera active — follow the liveness prompt, then hold still inside the oval..."
-            if state.is_real_mode()
-            else "Enrolling simulated biometric profile..."
-        )
-        with st.spinner(spinner_msg):
-            if is_reenroll:
-                _, secret = wf.reenroll(username, kind)
-            else:
-                _, secret = wf.register(username, kind)
-        return secret
-
-    def _on_success(secret: str) -> None:
-        state.set_active_user(username)
-        st.session_state["_reg_result"] = {
-            "ok": True,
-            "username": username,
-            "kind": kind,
-            "secret": secret,
-        }
-
-    def _on_cancel() -> None:
-        detail = (
-            "Camera closed before re-enrollment finished. Your existing account was kept unchanged."
-            if is_reenroll
-            else "Camera closed before enrollment finished. No account was created."
-        )
-        st.session_state["_reg_result"] = {
-            "ok": False,
-            "retryable": True,
-            "reenroll": is_reenroll,
-            "username": username,
-            "kind": kind,
-            "headline": "Re-enrollment cancelled" if is_reenroll else "Enrollment cancelled",
-            "detail": detail,
-            "tip": "Click Retake Capture when ready to try again.",
-        }
-
-    title = f"Re-enroll Face — {username}" if is_reenroll else f"Enroll Face — {username}"
-    camera_stage.run_webcam_dialog(
-        title,
-        wf,
-        _action,
-        _on_success,
-        _on_cancel,
-    )
-
-
-def _start_enrollment_modal(wf, username: str, kind: str, *, reenroll: bool = False) -> None:
-    existing = wf.db.get_user(username)
-    if reenroll:
-        if existing is not None and wf.db.list_locked_files(existing["id"]):
-            st.session_state["_reg_result"] = {
-                "ok": False,
-                "retryable": False,
-                "reenroll": True,
-                "username": username,
-                "kind": kind,
-                "headline": "Unlock files before re-enrolling",
-                "detail": "Cannot re-enroll while locked files exist. Unlock your files first, because a new face key may not open them.",
-                "tip": "Go to Lock / Unlock to unlock your files first.",
-            }
-            return
-    elif existing is not None:
-        wf.log.log_register(None, f"duplicate username: {username}", ok=False, username=username)
-        st.session_state["_reg_result"] = {
-            "ok": False,
-            "retryable": False,
-            "username": username,
-            "kind": kind,
-            "headline": "Username already registered",
-            "detail": "Username already exists",
-            "tip": "Choose a different username or switch to that account on the Home screen.",
-        }
-        return
+def start_scan(username: str) -> None:
     st.session_state.pop("_fv_modal_err", None)
-    st.session_state["_fv_modal"] = {
-        "action": "register",
-        "username": username,
-        "kind": kind,
-        "reenroll": reenroll,
-    }
+    st.session_state["_fv_use_password"] = False
+    st.session_state["_fv_modal"] = {"action": "register", "username": username}
     st.session_state["_fv_modal_run"] = True
 
 
+def ask_password(username: str, why: str, code: str = "") -> None:
+    """Make the next page the one to choose a password. why: a key of _TITLES."""
+    for key in ("_fv_suggested", "new_password_1", "new_password_2"):
+        st.session_state.pop(key, None)
+    st.session_state["_reg_result"] = {"username": username, "why": why, "code": code}
+    st.session_state["_fv_nav"] = "Register"
+
+
+def open_dialog(wf) -> None:
+    """Show the face scan if one was started. Call it at the end of a page."""
+    modal = st.session_state.get("_fv_modal")
+    if not isinstance(modal, dict) or modal.get("action") != "register":
+        return
+    username = modal["username"]
+
+    def _act():
+        _, code = wf.register(username, "TOTP")
+        return code
+
+    def _ok(code: str) -> None:
+        state.sign_in(wf, username, wf.new_login)
+        ask_password(username, "new", code)
+        wf.new_login = None
+
+    camera_stage.run_webcam_dialog(
+        f"Hello {username}, let's scan your face",
+        wf, _act, _ok,
+        unchanged="No account was created yet.",
+    )
+
+
+def must_choose() -> bool:
+    """True while the password page comes before everything else."""
+    return st.session_state.get("_reg_result", {}).get("why") in _FIRST
+
+
+def start_forgot(username: str) -> None:
+    """The face check that has to go well before a forgotten password can be replaced."""
+    st.session_state.pop("_fv_modal_err", None)
+    st.session_state["_fv_use_password"] = False
+    st.session_state["_fv_modal"] = {"action": "forgot", "username": username}
+    st.session_state["_fv_modal_run"] = True
+
+
+def forgot_dialog(wf) -> None:
+    """Show that face check if it was started. Call it at the end of every page."""
+    modal = st.session_state.get("_fv_modal")
+    if not isinstance(modal, dict) or modal.get("action") != "forgot":
+        return
+    username = modal["username"]
+
+    def _ok(login) -> None:
+        inside = state.ensure_valid_active_user(wf) == username
+        if not inside:
+            state.sign_in(wf, username, login)
+            wf.db.log_event("LOGIN", login[0], "face, forgot the password", username=username)
+        wf.db.log_event("FORGOT_PASSWORD", login[0], "the face was right", username=username)
+        ask_password(username, "forgot")
+        st.session_state["_reg_result"]["inside"] = inside
+
+    camera_stage.run_webcam_dialog("Forgot your password? First show that it's you", wf,
+                                   lambda: wf.authenticate(username), _ok, unchanged="Your password was not changed.")
+
+
+def _suggest() -> None:
+    st.session_state["_fv_suggested"] = backup_password.suggest()
+
+
+def _use_suggestion() -> None:
+    st.session_state["new_password_1"] = st.session_state["new_password_2"] = st.session_state.get("_fv_suggested", "")
+
+
+def _leave() -> None:
+    for key in ("_reg_result", "_fv_suggested", "new_password_1", "new_password_2"):
+        st.session_state.pop(key, None)
+    state.navigate_to("Home")
+
+
+def _render_password(wf, done: dict) -> None:
+    user, why = done["username"], done["why"]
+    title, sub = _TITLES[why]
+    with st.container(key="fv_door"):
+        theme.viewfinder(user, done=why == "new")
+        st.markdown(f'<div class="fv-door-title">{title}</div><div class="fv-door-sub">{sub}</div>',
+                    unsafe_allow_html=True)
+        with st.form("fv_new_password", border=False):
+            first = st.text_input("Your password (6 characters)", type="password", key="new_password_1",
+                                  autocomplete="new-password",
+                                  placeholder="Letters, a number and a symbol")
+            second = st.text_input("Type it again", type="password", key="new_password_2", autocomplete="new-password")
+            saved = st.form_submit_button("Save my password", type="primary", width="stretch", key="save_password")
+        if saved:
+            wrong = backup_password.problem(first) or ("" if first == second else "The two passwords are not the same.")
+            if wrong:
+                theme.card_error("This password can't be used", "", wrong)
+            else:
+                with st.spinner("Saving ..."):
+                    wf.set_password(user, state.login(wf), first)
+                st.session_state["_fv_just_typed_password"] = True
+                st.session_state.pop("_fv_scan", None)      # if a new scan is due, it starts without asking again
+                state.flash("ok", "Your password is saved", "Keep it somewhere safe. FaceVault can't show it to you.")
+                _leave()
+        suggested = st.session_state.get("_fv_suggested")
+        if suggested:
+            st.markdown(f'<div class="fv-password" aria-label="Suggested password">{html.escape(suggested)}</div>',
+                        unsafe_allow_html=True)
+            use, other = st.columns(2)
+            use.button("Use this one", width="stretch", key="use_suggestion", on_click=_use_suggestion)
+            other.button("Show another", width="stretch", key="other_suggestion", on_click=_suggest)
+            st.caption("Write it down if you use it. Press Use this one, then Save my password.")
+        else:
+            st.button("Suggest one for me", type="tertiary", width="stretch", key="suggest_password", on_click=_suggest)
+        if why not in _REQUIRED and st.button("Not now", type="tertiary", width="stretch", key="password_later"):
+            if why == "forgot" and not done.get("inside"):       # back to the login page, not into the app
+                state.sign_out(wf)
+            _leave()
+        if done["code"]:
+            with st.expander("Authenticator app code (only for the project demo)"):
+                st.caption("You don't need this to use FaceVault, and it can't unlock files.")
+                st.code(done["code"], language=None)
+
+
 def render(wf) -> None:
-    mode_label = "Real Webcam" if state.is_real_mode() else "Demo Stub"
-    theme.page_header(
-        "Enroll Your Identity",
-        "Register once with your face and a backup authenticator code. Every future unlock uses your face alone.",
-        badge_text=mode_label,
-        badge_tone="info",
-    )
-    theme.privacy_banner(
-        "Privacy guarantee: Your camera activates only during enrollment. Raw face photos are discarded immediately — only an encrypted biometric template is kept."
-    )
+    done = st.session_state.get("_reg_result")
+    if done and done["username"] == state.ensure_valid_active_user(wf):
+        _render_password(wf, done)
+        return
 
-    res = st.session_state.get("_reg_result")
-    if res and res.get("ok"):
-        step_states = [
-            ("1. Identity", "done"),
-            ("2. Face & Liveness", "done"),
-            ("3. Save Setup Code", "active"),
-        ]
-    elif res and not res.get("ok"):
-        step_states = [
-            ("1. Identity", "done"),
-            ("2. Face & Liveness", "err"),
-            ("3. Save Setup Code", "pending"),
-        ]
-    else:
-        step_states = [
-            ("1. Identity", "active"),
-            ("2. Face & Liveness", "pending"),
-            ("3. Save Setup Code", "pending"),
-        ]
-    st.markdown(theme.render_steps(step_states), unsafe_allow_html=True)
-
-    with st.container(border=True):
-        st.markdown("#### Step 1 · Account details")
-        col_u, col_k = st.columns([2, 1])
-        username = col_u.text_input(
-            "Choose a username",
-            placeholder="e.g. alex",
-            key="reg_user",
-        ).strip()
-        kind = col_k.selectbox(
-            "One-time backup password type",
-            ["TOTP", "HOTP"],
-            help="Used only during initial setup to verify your authenticator app. Future unlocks require only your face.",
-            key="reg_kind",
+    users = state.list_registered_users(wf)
+    with st.container(key="fv_door"):
+        theme.viewfinder("")
+        st.markdown(
+            '<div class="fv-door-title">Create your account</div>'
+            '<div class="fv-door-sub">You do this only once. Choose a username, then follow two small movements '
+            'in front of the camera and choose a password. Your picture is never saved.</div>',
+            unsafe_allow_html=True,
         )
+        username = st.text_input("Username", placeholder="For example, Priya", key="reg_user", max_chars=LONGEST_NAME,
+                                 help="Nobody else can have the same one. Capital and small letters count as the same.").strip()
+        if st.button("Scan my face", type="primary", icon=":material/face:", width="stretch",
+                     disabled=not username, key="reg_start_btn"):
+            if wf.db.name_taken(username):
+                wf.log.log_register(None, f"duplicate username: {username}", ok=False, username=username)
+                theme.card_error(NAME_TAKEN, "", "If this is your account, go back and log in.")
+            else:
+                start_scan(username)
+        if users and st.button("I already have an account", type="tertiary", width="stretch", key="reg_back"):
+            state.navigate_to("Login")
 
-        st.markdown("#### Step 2 · Guided face scan")
-        st.caption(
-            "When you click Start Face Enrollment, FaceVault will ask for two quick movements "
-            "(a head turn, and a blink or an open mouth) and then capture 7 clear frames."
-        )
-
-        b1, b2 = st.columns([2, 1])
-        start_clicked = b1.button(
-            "Start Face Enrollment",
-            type="primary",
-            disabled=not username,
-            width="stretch",
-            key="reg_start_btn",
-        )
-        preview_clicked = False
-        if state.is_real_mode():
-            preview_clicked = b2.button(
-                "Check Camera Position",
-                width="stretch",
-                key="reg_preview_btn",
-                help="Opens the webcam for 4 seconds to check lighting and oval framing before enrolling.",
-            )
-        else:
-            b2.caption("Demo stub mode active — no camera needed.")
-
-    if preview_clicked:
-        try:
-            with st.spinner("Opening camera for a 4-second alignment preview..."):
-                _preview_alignment(4.0)
-            theme.card_info("Alignment check finished", "Lighting and position look ready — click Start Face Enrollment when ready.")
-        except Exception as exc:
-            headline, tip = state.friendly_error(str(exc))
-            theme.card_error(headline, str(exc), tip)
-
-    if start_clicked and username:
-        _start_enrollment_modal(wf, username, kind)
-
-    modal_cfg = st.session_state.get("_fv_modal")
-    if isinstance(modal_cfg, dict) and modal_cfg.get("action") == "register":
-        _open_register_modal(wf, modal_cfg)
-
-    # Show result card + Retake controls
-    res = st.session_state.get("_reg_result")
-    if res:
-        if res.get("ok"):
-            theme.card_success(
-                f"Enrolled {res['username']} successfully",
-                "Your face profile is active. All future locks and unlocks need only your face.",
-            )
-            with st.container(border=True):
-                st.markdown("#### Step 3 · Save your one-time setup code")
-                st.warning(
-                    "Copy or add this secret to your authenticator app now. For your security, it is shown only once."
-                )
-                st.code(res["secret"], language=None)
-
-                a1, a2, a3 = st.columns(3)
-                if a1.button("Test Face Auth", type="primary", width="stretch", key="reg_go_auth"):
-                    state.navigate_to("Face Auth")
-                if a2.button("Lock a File", width="stretch", key="reg_go_lock"):
-                    state.navigate_to("Lock / Unlock")
-
-                # Allow retaking face scan only when no files are locked under this user
-                can_retake = False
-                locked_count = 0
-                try:
-                    u = wf.db.get_user(res["username"])
-                    if u is not None:
-                        locked_count = len(wf.db.list_locked_files(u["id"]))
-                        can_retake = locked_count == 0
-                except Exception:
-                    can_retake = False
-
-                if locked_count > 0:
-                    st.warning(
-                        "You still have locked files. Unlock them before retaking your face scan, "
-                        "because a new face key may not open existing locked files."
-                    )
-
-                if can_retake and a3.button(
-                    "Retake Face Scan",
-                    width="stretch",
-                    key="reg_retake_ok",
-                    help="Re-scan your face if you want a cleaner capture (issues a new setup code).",
-                ):
-                    _start_enrollment_modal(wf, res["username"], res["kind"], reenroll=True)
-                    st.rerun()
-        else:
-            theme.card_error(res["headline"], res["detail"], res["tip"])
-            if res.get("retryable", True):
-                r1, r2 = st.columns([1, 2])
-                if r1.button("Retake Capture", type="primary", width="stretch", key="reg_retake_fail"):
-                    _start_enrollment_modal(
-                        wf,
-                        res["username"],
-                        res["kind"],
-                        reenroll=bool(res.get("reenroll")),
-                    )
-                    st.rerun()
-                r2.caption("Adjust lighting or distance, then press Retake Capture.")
+    open_dialog(wf)

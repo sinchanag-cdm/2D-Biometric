@@ -1,6 +1,13 @@
 """Lightweight inline SVG icons for FaceVault (zero external requests, CPU-friendly)."""
 
 _ICONS = {
+    "folder": (
+        '<svg viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" '
+        'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
+        '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" '
+        'stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>'
+        '</svg>'
+    ),
     "brand": (
         '<svg viewBox="0 0 40 40" width="{size}" height="{size}" fill="none" '
         'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'

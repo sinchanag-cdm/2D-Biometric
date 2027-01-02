@@ -58,20 +58,25 @@ def lock_file(path, key: bytes, out_dir: Optional[str] = None) -> Tuple[Path, by
     return out, nonce
 
 
-def unlock_file(locked_path, key: bytes, out_path, overwrite: bool = False) -> Path:
-    """Decrypt a locked file to out_path. Raises WrongKeyError on failure."""
+def read_locked(locked_path, key: bytes) -> bytes:
+    """What is inside a locked file, without writing it to disk. Raises WrongKeyError on failure."""
     _check_key(key)
-    out = Path(out_path)
-    if out.exists() and not overwrite:
-        raise FileExistsError(f"Destination already exists: {out}")
     blob = Path(locked_path).read_bytes()
     if blob[:4] != MAGIC:
         raise ValueError("Not a locked file")
     nonce, ciphertext = blob[4:16], blob[16:]
     try:
-        data = AESGCM(key).decrypt(nonce, ciphertext, MAGIC)
+        return AESGCM(key).decrypt(nonce, ciphertext, MAGIC)
     except InvalidTag:
         raise WrongKeyError("Wrong key or file was tampered with")
+
+
+def unlock_file(locked_path, key: bytes, out_path, overwrite: bool = False) -> Path:
+    """Decrypt a locked file to out_path. Raises WrongKeyError on failure."""
+    out = Path(out_path)
+    if out.exists() and not overwrite:
+        raise FileExistsError(f"Destination already exists: {out}")
+    data = read_locked(locked_path, key)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
     try:

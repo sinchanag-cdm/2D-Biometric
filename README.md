@@ -8,6 +8,7 @@ Passwordless facial-biometric authentication and AES-256-GCM file locking for Wi
 2. Open the `installer` folder and double-click **Install FaceVault**.
    If Windows shows a warning, click **More info**, then **Run anyway**.
 3. When it says **Done**, FaceVault opens in the browser. Next time, use the desktop icon.
+4. Double-click **Set admin PIN** in the same folder to choose the PIN of the admin page.
 
 Python is not needed. It needs internet once and about 3 GB free. Each laptop keeps its own
 accounts in `%LOCALAPPDATA%\FaceVault\app\data`; do not delete that folder while files are locked.
@@ -41,8 +42,8 @@ The same-person model (InsightFace w600k_r50) is for non-commercial research use
    .\venv\Scripts\python.exe scripts/download_models.py
    ```
 
-4. **Configure the Administrator PIN in `.env` (for All Users audit logs):**
-   Create a `.env` file in the project root (never commit `.env`) with:
+4. **Set the admin PIN** (for the admin page with the activity of all accounts): double-click `installer/Set admin PIN.bat`
+   if you used the installer, or create a `.env` file in this folder (never commit it) with:
    ```env
    FACEVAULT_ADMIN_PIN=your-admin-pin-here
    ```
@@ -57,6 +58,20 @@ The same-person model (InsightFace w600k_r50) is for non-commercial research use
    ```powershell
    .\venv\Scripts\python.exe -m pytest -q
    ```
+
+## How it works, in short
+
+| Part | Where |
+|---|---|
+| One account per name (capitals don't matter) and per face | `storage/db.py`, `app/workflow.py` |
+| The key: random, unwrapped by face (BCH fuzzy extractor or template match) or password | `face/face_key.py`, `face/fuzzy.py`, `crypto/` |
+| Face model and light correction | `face/match_model.py`, `face/detect.py` |
+| Files open in a pop-up or in their program, and lock again, also after a crash | `app/open_items.py`, `app/auto_lock.py` |
+| Logins with a random ticket per browser tab | `app/sessions.py` |
+| Admin page | `app/admin.py`, `ui/admin_screen.py` |
+| Accuracy, FAR, FRR, EER | `eval/run_face_trials.py`, `eval/results/RESULTS.md` |
+
+The face model (InsightFace w600k_r50) is licensed for **non-commercial research** only.
 
 ---
 

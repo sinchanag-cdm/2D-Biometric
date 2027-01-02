@@ -13,7 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import streamlit as st
 
+from app.auto_lock import AutoLock
+from app.sessions import IDLE_MINUTES, Sessions
 from app.workflow import FaceBackend, Workflow
+from crypto import keys
 from storage.db import Database
 from ui import camera_stage, state, theme
 
@@ -30,17 +33,25 @@ def build_backend() -> FaceBackend:
     def liveness_check():
         return st.session_state.get("stub_liveness", True)
 
-    def enroll_key(embedding):
+    def _face(embedding, salt):
+        return hashlib.sha256(salt + str(embedding).encode()).digest()
+
+    def store_face(key, embedding):
         salt = os.urandom(16)
-        key = hashlib.sha256(salt + str(embedding).encode()).digest()
-        return key, b"stub-helper", salt
+        return b"demo:" + keys.wrap_key(_face(embedding, salt), key, "demo"), salt
+
+    def enroll_key(embedding):
+        key = keys.new_key()
+        return key, *store_face(key, embedding)
 
     def reproduce_key(embedding, helper_data, salt):
         if not st.session_state.get("stub_match", True):
             return None
-        return hashlib.sha256(salt + str(embedding).encode()).digest()
+        face = _face(embedding, salt)
+        return keys.unwrap_key(face, helper_data[5:], "demo") if helper_data.startswith(b"demo:") else face
 
-    return FaceBackend(get_embedding, liveness_check, enroll_key, reproduce_key)
+    return FaceBackend(get_embedding, liveness_check, enroll_key, reproduce_key, store_face=store_face,
+                       add_look=lambda key, embedding, helper: helper)
 
 
 def build_real_backend() -> FaceBackend:
@@ -66,91 +77,140 @@ def get_workflow(real: bool) -> Workflow:
     if real:
         start_real_warmup()
     backend = build_real_backend() if real else build_backend()
-    return Workflow(Database(path), backend)
+    wf = Workflow(Database(path), backend)
+    wf.auto = AutoLock()
+    wf.sessions = Sessions(on_expired=lambda name, uid: wf.db.log_event(
+        "LOGOUT", uid if wf.db.get_user(name) else None, f"not used for {IDLE_MINUTES} minutes", username=name))
+    # What was still open when FaceVault stopped is locked now, before anybody logs in.
+    wf.items.folder = wf.items.folder.with_name(wf.items.folder.name + ("" if real else "_demo"))
+    wf.items.claim(wait=5)
+    wf.items.recover(wf.auto)
+    wf.items._guard = real
+    return wf
+
+
+NAV = (("Home", ":material/home:"), ("Lock and unlock", ":material/lock:"),
+       ("Face check", ":material/familiar_face_and_zone:"), ("Password", ":material/key:"),
+       ("People", ":material/group:"), ("Activity", ":material/history:"), ("Settings", ":material/settings:"))
+UNDER_SETTINGS = ("Full log", "Key check")
+
+
+def _demo_switches() -> bool:
+    """Only when FaceVault was started without the webcam setting (tests, a quick look at the screens)."""
+    with st.sidebar.container(key="fv_demo"):
+        st.caption("Demo mode: any face is accepted. Don't lock real files.")
+        use_real = st.checkbox("Use the webcam", key="use_real")
+        if not use_real:
+            st.checkbox("Movements pass", value=True, key="stub_liveness")
+            st.checkbox("Face matches", value=True, key="stub_match")
+    return use_real
+
+
+def _sidebar(wf, user: str, current: str) -> None:
+    nav_box = st.sidebar.container(key="fv_sidebar_nav")
+    for label, icon in NAV:
+        active = label == current or (label == "Settings" and current in UNDER_SETTINGS)
+        slug = label.lower().replace(" ", "_")
+        if nav_box.button(label, key=f"fv_nav_active_{slug}" if active else f"fv_nav_{slug}",
+                          icon=icon, width="stretch"):
+            state.navigate_to(label)
+    with st.sidebar.container(key="fv_me"):
+        theme.look_button("look")
+        theme.me(user)
+        if st.button("Log out", icon=":material/logout:", width="stretch", key="logout_btn"):
+            state.sign_out(wf)
+            st.rerun()
 
 
 def main() -> None:
-    st.set_page_config(
-        page_title="FaceVault — Biometric Access",
-        layout="centered",
-        initial_sidebar_state="expanded",
-    )
-
-    theme.apply("light")
-    theme.sidebar_brand()
+    st.set_page_config(page_title="FaceVault", page_icon=":material/lock:", layout="centered",
+                       initial_sidebar_state="expanded")
+    theme.apply()
 
     # Imported lazily so each screen stays a thin module
     from ui import (
-        auth_screen,
+        account_screens,
+        activity_screen,
+        admin_screen,
+        files_screen,
         generator_screen,
         home_screen,
-        lock_screen,
         log_screen,
         register_screen,
+        scan_screen,
+        settings_screen,
+        sign_in_screen,
     )
 
-    nav_items = [
-        ("Home", "home", ":material/home:", home_screen.render),
-        ("Register", "register", ":material/person_add:", register_screen.render),
-        ("Face Auth", "face_auth", ":material/face:", auth_screen.render),
-        ("Lock / Unlock", "lock_unlock", ":material/lock:", lock_screen.render),
-        ("Key Generator", "key_generator", ":material/key:", generator_screen.render),
-        ("Logs", "logs", ":material/receipt_long:", log_screen.render),
-    ]
-    pages = {label: fn for label, _, _, fn in nav_items}
-
-    # Support programmatic navigation from quick-action buttons
-    pending_nav = st.session_state.pop("_fv_nav_target", None)
-    if pending_nav in pages:
-        st.session_state["_fv_nav"] = pending_nav
-
-    current = st.session_state.get("_fv_nav", "Home")
-    if current not in pages:
-        current = "Home"
-        st.session_state["_fv_nav"] = current
-
-    nav_box = st.sidebar.container(key="fv_sidebar_nav")
-    for label, slug, icon, _ in nav_items:
-        is_active = label == current
-        btn_key = f"fv_nav_active_{slug}" if is_active else f"fv_nav_{slug}"
-        if nav_box.button(label, key=btn_key, icon=icon, width="stretch"):
-            if label != current:
-                st.session_state["_fv_nav"] = label
-                st.rerun()
-
-    choice = st.session_state.get("_fv_nav", "Home")
-
-    st.sidebar.divider()
-    st.sidebar.caption("Verification pipeline")
-    use_real = st.sidebar.checkbox("Use real face (webcam)", value=os.environ.get("FACEVAULT_REAL_FACE") == "1", key="use_real")
-    if not use_real:
-        st.sidebar.checkbox("Stub: liveness passes", value=True, key="stub_liveness")
-        st.sidebar.checkbox("Stub: face matches", value=True, key="stub_match")
+    real_only = os.environ.get("FACEVAULT_REAL_FACE") == "1"
+    if real_only:
+        st.session_state["use_real"] = True
+    theme.sidebar_brand()
+    use_real = True if real_only else _demo_switches()
 
     try:
         wf = get_workflow(use_real)
     except Exception as exc:
-        theme.card_error(
-            "Could not start the real webcam backend",
-            str(exc),
-            "Falling back to Demo Stub mode. Check that your webcam and face dependencies are available.",
-        )
-        st.session_state["use_real"] = False
-        wf = get_workflow(False)
+        # Never fall back to demo mode here: it accepts any face.
+        theme.card_error("FaceVault couldn't start the face check", str(exc),
+                         "Run Install FaceVault again. Your account and locked files stay.")
+        st.stop()
 
-    # Active account pill in sidebar
-    active = state.ensure_valid_active_user(wf)
-    st.sidebar.divider()
-    if active:
-        st.sidebar.markdown(
-            f"**Active account:** `{active}`  \n"
-            f"{theme.badge('Real Webcam' if use_real else 'Demo Stub', 'info')}",
-            unsafe_allow_html=True,
-        )
-    else:
-        st.sidebar.caption("No active account selected yet.")
+    target = st.session_state.pop("_fv_nav_target", None)
+    if target:
+        st.session_state["_fv_nav"] = target
+    current = st.session_state.get("_fv_nav", "Home")
+    user = state.ensure_valid_active_user(wf)
+    wf.sessions.touch(st.session_state.get("_fv_ticket"))
 
-    pages[choice](wf)
+    if current == "Admin":                  # its own page with its own PIN, with or without a login
+        if real_only:
+            theme.hide_sidebar()
+        admin_screen.render(wf)
+        return
+    admin_screen.close(wf)
+
+    if not user:
+        if real_only:
+            theme.hide_sidebar()
+        if current == "Register" or not state.list_registered_users(wf):
+            register_screen.render(wf)
+        else:
+            sign_in_screen.render(wf)
+        if st.button("Admin", icon=":material/admin_panel_settings:", type="tertiary", width="stretch", key="open_admin_door"):
+            state.navigate_to("Admin")
+        theme.look_button("look_door")
+        register_screen.forgot_dialog(wf)
+        return
+
+    pages = {
+        "Home": home_screen.render,
+        "Lock and unlock": files_screen.render,
+        "Face check": account_screens.render_face,
+        "Password": account_screens.render_password,
+        "People": account_screens.render_people,
+        "Activity": activity_screen.render,
+        "Settings": settings_screen.render,
+        "Register": register_screen.render,      # the "all set" page after a scan
+        "Full log": log_screen.render,
+        "Key check": generator_screen.render,
+        "Scan": scan_screen.render,
+    }
+    if current not in pages or (current == "Register" and "_reg_result" not in st.session_state):
+        current = "Home"
+    if register_screen.must_choose():
+        current = "Register"
+        if real_only:
+            theme.hide_sidebar()
+    elif "_reg_result" not in st.session_state and scan_screen.must_scan(wf, user):
+        current = "Scan"
+        if real_only:
+            theme.hide_sidebar()
+    elif current == "Scan" and "_fv_scan" not in st.session_state:
+        current = "Face check"
+    _sidebar(wf, user, current)
+    pages[current](wf)
+    register_screen.forgot_dialog(wf)
 
 
 if __name__ == "__main__":

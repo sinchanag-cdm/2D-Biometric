@@ -10,28 +10,27 @@ import streamlit as st
 from ui import icons, theme
 
 _CHALLENGE_MATCHERS = [
-    ("blink", "blink", "Blink naturally once or twice"),
-    ("left", "turn_left", "Turn your head gently to your left"),
-    ("right", "turn_right", "Turn your head gently to your right"),
-    ("look up", "look_up", "Tilt your head slightly upward"),
-    ("look down", "look_down", "Tilt your head slightly downward"),
-    ("nod", "nod", "Nod your head down, then back up"),
-    ("mouth", "open_mouth", "Open your mouth wide briefly"),
-    ("smile", "smile", "Give a clear smile"),
+    ("blink", "blink", "Close your eyes for a moment, then open them"),
+    ("left", "turn_left", "Slowly. Keep your eyes on the screen"),
+    ("right", "turn_right", "Slowly. Keep your eyes on the screen"),
+    ("head up", "look_up", "Slowly lift your chin"),
+    ("head down", "look_down", "Slowly lower your chin"),
+    ("mouth", "open_mouth", "Open it wide, then close it"),
+    ("smile", "smile", "A big smile, with your head still"),
 ]
 
 _CAPTURE_RE = re.compile(r"\((\d+)\s*/\s*(\d+)\)\s*$")
 _TIMER_RE = re.compile(r"\((\d+)s\)\s*$")
 
 _QUALITY_GUIDANCE = {
-    "ok": ("Good alignment — hold steady", "ok"),
-    "no_face": ("Look straight — center your face inside the oval", "warn"),
-    "multiple_faces": ("Only one person should be in view", "warn"),
-    "face_cut_off": ("Center your face inside the oval guide", "warn"),
+    "ok": ("That's good, hold still", "ok"),
+    "no_face": ("Keep your face inside the oval", "warn"),
+    "multiple_faces": ("Only one person can be in the picture", "warn"),
+    "face_cut_off": ("Keep your whole face inside the oval", "warn"),
     "face_too_small": ("Move closer to the camera", "warn"),
-    "too_dark": ("More light needed — face a light source", "warn"),
-    "too_bright": ("Reduce bright glare behind or on your face", "warn"),
-    "too_blurry": ("Hold still — keep steady for a moment", "warn"),
+    "too_dark": ("More light needed. Turn towards a light", "warn"),
+    "too_bright": ("Too bright. Move away from the strong light", "warn"),
+    "too_blurry": ("Hold still for a moment", "warn"),
 }
 
 
@@ -46,8 +45,8 @@ def parse_camera_message(text: str) -> Dict[str, Any]:
     low = raw.lower()
     info: Dict[str, Any] = {
         "stage": "looking",
-        "headline": raw or "Looking for face...",
-        "subtext": "Position your face inside the center oval.",
+        "headline": raw or "Looking for your face",
+        "subtext": "Keep your face inside the oval.",
         "icon": "camera",
         "seconds_left": None,
         "captured": None,
@@ -56,21 +55,28 @@ def parse_camera_message(text: str) -> Dict[str, Any]:
 
     if not raw or "getting ready" in low:
         info["stage"] = "looking"
-        info["headline"] = "Starting camera..."
-        info["subtext"] = "Preparing face detector — look toward your webcam."
+        info["headline"] = "Starting the camera"
+        info["subtext"] = "Sit facing a light and look at the screen."
+        return info
+
+    if raw.startswith("Not quite|"):
+        _, reason, left = raw.split("|")
+        info["headline"] = "Not quite. Here comes a different one"
+        info["subtext"] = f"{reason}. {left} {'try' if left == '1' else 'tries'} left."
+        info["icon"] = "alert"
         return info
 
     if "checking your face" in low:
         info["stage"] = "verifying"
-        info["headline"] = "Verifying identity..."
-        info["subtext"] = "Matching your live scan securely."
+        info["headline"] = "Checking your face"
+        info["subtext"] = "This takes a moment. You can relax now."
         info["icon"] = "shield"
         return info
 
     if "look straight" in low and "(" not in raw:
         info["stage"] = "capturing"
-        info["headline"] = "Liveness passed — look straight"
-        info["subtext"] = "Center your face inside the oval to begin capture."
+        info["headline"] = "Now look straight at the camera"
+        info["subtext"] = "Keep your face inside the oval, mouth closed."
         info["icon"] = "camera"
         return info
 
@@ -79,8 +85,8 @@ def parse_camera_message(text: str) -> Dict[str, Any]:
         captured = int(cap_match.group(1))
         total = max(1, int(cap_match.group(2)))
         info["stage"] = "capturing"
-        info["headline"] = f"Capturing face ({captured} of {total})"
-        info["subtext"] = "Hold still and look straight at the camera."
+        info["headline"] = "Hold still"
+        info["subtext"] = "Keep looking straight at the camera."
         info["icon"] = "camera"
         info["captured"] = captured
         info["total"] = total
@@ -116,7 +122,7 @@ def annotate_preview(frame, stage: str = "looking", tone: str = "info"):
     elif stage == "liveness":
         color = (75, 184, 242)   # amber/gold
     else:
-        color = (255, 184, 143)  # ice blue
+        color = (248, 140, 129)  # indigo
 
     cv2.ellipse(view, (cx, cy), (rx, ry), 0, 0, 360, color, 2, lineType=cv2.LINE_AA)
 
@@ -143,33 +149,13 @@ def _stage_runtime() -> dict:
     return rt
 
 
-def mount_camera_stage(container=None, *, modal: bool = False, preview_container=None, info_container=None) -> None:
-    """Create placeholders for live frames (centered stack, or 2-column modal)."""
-    if preview_container is not None and info_container is not None:
-        st.session_state["_cam_img"] = preview_container.empty()
-        st.session_state["_cam_chips"] = info_container.empty()
-        st.session_state["_cam_banner"] = info_container.empty()
-        st.session_state["_cam_prog"] = info_container.empty()
-        st.session_state["_cam_hint"] = info_container.empty()
-        is_modal = True
-    elif modal:
-        host = container if container is not None else st
-        st.session_state["_cam_chips"] = host.empty()
-        st.session_state["_cam_banner"] = host.empty()
-        st.session_state["_cam_img"] = host.empty()
-        st.session_state["_cam_prog"] = host.empty()
-        st.session_state["_cam_hint"] = host.empty()
-        is_modal = True
-    else:
-        host = container if container is not None else st
-        _, center, _ = host.columns([1, 6, 1])
-        with center:
-            st.session_state["_cam_chips"] = st.empty()
-            st.session_state["_cam_banner"] = st.empty()
-            st.session_state["_cam_img"] = st.empty()
-            st.session_state["_cam_prog"] = st.empty()
-            st.session_state["_cam_hint"] = st.empty()
-        is_modal = False
+def mount_camera_stage(container=None, *, modal: bool = False) -> None:
+    """Create placeholders for the live picture: full width in a dialog, centred on a page."""
+    host = container if container is not None else st
+    if not modal:
+        _, host, _ = host.columns([1, 6, 1])
+    for key in ("_cam_chips", "_cam_banner", "_cam_img", "_cam_prog", "_cam_hint"):
+        st.session_state[key] = host.empty()
 
     rt = _stage_runtime()
     rt.clear()
@@ -185,7 +171,7 @@ def mount_camera_stage(container=None, *, modal: bool = False, preview_container
             "last_analyze_ts": 0.0,
             "cached_hint": None,
             "cached_tone": "info",
-            "modal_mode": is_modal,
+            "modal_mode": modal,
         }
     )
 
@@ -213,23 +199,14 @@ def clear_camera_stage() -> None:
 
 
 def _render_banner_html(parsed: Dict[str, Any]) -> str:
-    stage = parsed["stage"]
-    if stage == "liveness":
-        secs = parsed["seconds_left"]
-        timer_html = f'<div class="fv-countdown" aria-label="Time left">{secs}s</div>' if secs is not None else ""
-        return (
-            f'<div class="fv-challenge" role="status">'
-            f'<div class="fv-challenge-icon">{icons.svg(parsed["icon"], 30)}</div>'
-            f'<div><div class="fv-challenge-title">{html.escape(parsed["headline"])}</div>'
-            f'<div class="fv-challenge-sub">{html.escape(parsed["subtext"])}</div></div>'
-            f'{timer_html}'
-            f'</div>'
-        )
+    secs = parsed["seconds_left"]
+    timer = f'<div class="fv-countdown" aria-label="Seconds left">{secs}</div>' if secs is not None else ""
     return (
-        f'<div class="fv-hint fv-hint-info" role="status">'
-        f'{icons.svg(parsed["icon"], 18)}'
-        f'<span><b>{html.escape(parsed["headline"])}</b> — {html.escape(parsed["subtext"])}</span>'
-        f'</div>'
+        f'<div class="fv-challenge" role="status">'
+        f'<div class="fv-challenge-icon">{icons.svg(parsed["icon"], 30)}</div>'
+        f'<div><div class="fv-challenge-title">{html.escape(parsed["headline"])}</div>'
+        f'<div class="fv-challenge-sub">{html.escape(parsed["subtext"])}</div></div>'
+        f'{timer}</div>'
     )
 
 
@@ -238,7 +215,7 @@ def on_camera_frame(frame, text: str, reason: Optional[str] = None) -> None:
     rt = _stage_runtime()
     now = time.monotonic()
     is_final_msg = frame is None and bool(text)
-    if not is_final_msg and now - rt.get("last_draw", 0.0) < 0.2:
+    if not is_final_msg and now - rt.get("last_draw", 0.0) < 0.07:
         return
     rt["last_draw"] = now
 
@@ -253,15 +230,7 @@ def on_camera_frame(frame, text: str, reason: Optional[str] = None) -> None:
     chips_ph = st.session_state.get("_cam_chips")
     if chips_ph is not None and rt.get("last_chips") != chip_key:
         rt["last_chips"] = chip_key
-        if rt.get("modal_mode"):
-            step_num = {"looking": 1, "liveness": 1, "capturing": 2, "verifying": 3}.get(stage, 1)
-            step_name = {
-                1: "Step 1 of 3 · Liveness Challenge",
-                2: "Step 2 of 3 · Face Capture",
-                3: "Step 3 of 3 · Identity Verification",
-            }[step_num]
-            chips_ph.markdown(f'<div class="fv-modal-step">{step_name}</div>', unsafe_allow_html=True)
-        else:
+        if not rt.get("modal_mode"):          # the dialog shows only the instruction
             chips_ph.markdown(theme.status_chips(chip_key), unsafe_allow_html=True)
 
     banner_ph = st.session_state.get("_cam_banner")
@@ -276,10 +245,7 @@ def on_camera_frame(frame, text: str, reason: Optional[str] = None) -> None:
             prog_sig = (parsed["captured"], parsed["total"])
             if rt.get("last_prog") != prog_sig:
                 rt["last_prog"] = prog_sig
-                prog_ph.progress(
-                    min(1.0, parsed["captured"] / parsed["total"]),
-                    text=f"Face capture progress: {parsed['captured']} of {parsed['total']} frames",
-                )
+                prog_ph.progress(min(1.0, parsed["captured"] / parsed["total"]))
         elif stage == "liveness" and parsed["seconds_left"] is not None:
             prog_sig = ("live", parsed["seconds_left"])
             if rt.get("last_prog") != prog_sig:
@@ -299,7 +265,7 @@ def on_camera_frame(frame, text: str, reason: Optional[str] = None) -> None:
             rt["last_crop_ts"] = now
             rt["cached_hint"] = None
             rt["cached_tone"] = "ok"
-            hint_msg = "Good alignment — hold steady"
+            hint_msg = "That's good, hold still"
             hint_tone = "ok"
         else:
             stalled_for = now - rt.get("last_crop_ts", now)
@@ -311,7 +277,7 @@ def on_camera_frame(frame, text: str, reason: Optional[str] = None) -> None:
                 hint_msg = rt["cached_hint"]
                 hint_tone = rt.get("cached_tone", "warn")
                 if stalled_for >= 4.0 and hint_tone == "warn":
-                    hint_msg += " · Tip: face a soft light source and keep still for ~1 second."
+                    hint_msg += ". Face a soft light and keep still."
 
     hint_ph = st.session_state.get("_cam_hint")
     if hint_ph is not None:
@@ -331,61 +297,116 @@ def on_camera_frame(frame, text: str, reason: Optional[str] = None) -> None:
     img_ph = st.session_state.get("_cam_img")
     if img_ph is not None and frame is not None:
         view = annotate_preview(frame, stage=stage, tone=hint_tone)
-        img_ph.image(view, channels="BGR", width="stretch")
+        ok, jpeg = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 80])    # much faster than st.image does it
+        if ok:
+            img_ph.image(jpeg.tobytes(), width="stretch")
 
 
-def run_webcam_dialog(title: str, wf, action_fn, on_success, on_cancel=None, *, modal_key: str = "_fv_modal") -> None:
-    """Show a centered Light-theme webcam modal for Register, Lock, or Unlock."""
+@st.fragment(run_every=1)
+def _count_down() -> None:
+    """A button that shows how long to wait, and becomes Try again."""
+    left = st.session_state.get("_fv_wait_until", 0) - time.time()
+    if left <= 0:
+        st.session_state.pop("_fv_modal_err", None)
+        st.rerun()
+    st.button(f"Try again in {left:.0f} s", width="stretch", disabled=True, key="fv_modal_wait")
+
+
+def run_webcam_dialog(title: str, wf, action_fn, on_success, on_cancel=None, *,
+                      unchanged: str = "", username: str = "", modal_key: str = "_fv_modal") -> None:
+    """The face check, used for everything: one instruction, the camera picture, progress.
+
+    action_fn(password=None) does the work. With `username`, the password can be used
+    instead of the face, if that account has one.
+    `unchanged` is shown after a failed check, to say that nothing happened to the file."""
+    def _close() -> None:
+        for key in (modal_key, "_fv_modal_run", "_fv_modal_err"):
+            st.session_state.pop(key, None)
+
     def _handle_dismiss(rerun: bool = False) -> None:
         release_camera(wf)
-        st.session_state.pop(modal_key, None)
-        st.session_state.pop("_fv_modal_run", None)
-        st.session_state.pop("_fv_modal_err", None)
+        _close()
         if callable(on_cancel):
             on_cancel()
         if rerun:
             st.rerun()
 
+    def _switch(use_password: bool) -> None:
+        release_camera(wf)
+        st.session_state["_fv_use_password"] = use_password
+        st.session_state.pop("_fv_modal_err", None)
+        st.session_state["_fv_modal_run"] = not use_password
+        st.rerun()
+
+    def _attempt(**how) -> bool:
+        """Do the work. True if it went well; otherwise the error is kept for the message."""
+        st.session_state.pop("_fv_modal_err", None)
+        try:
+            res = action_fn(**how)
+        except Exception as exc:
+            st.session_state["_fv_modal_err"] = exc
+            st.session_state["_fv_wait_until"] = time.time() + getattr(exc, "seconds", 0)
+            return False
+        finally:
+            release_camera(wf)
+        _close()
+        on_success(res)
+        return True
+
+    def _show_error() -> None:
+        from ui import state
+        headline, tip = state.friendly_error(str(st.session_state["_fv_modal_err"]))
+        theme.card_error(headline, unchanged, tip)
+
+    can_use_password = bool(username) and wf.has_backup(username)
+
+    def _password_page() -> None:
+        with st.form("fv_password_form", border=False):
+            password = st.text_input("Password", type="password", key="fv_password",
+                                     help="The 6 characters you chose for FaceVault.")
+            sent = st.form_submit_button("Continue", type="primary", width="stretch", key="fv_password_go")
+        if sent and password.strip():
+            _attempt(password=password)
+            st.rerun()
+        if "_fv_modal_err" in st.session_state:
+            _show_error()
+        if st.button("I forgot my password", type="tertiary", width="stretch", key="fv_forgot"):
+            from ui import register_screen
+            _handle_dismiss()
+            register_screen.start_forgot(username)
+            st.rerun()
+        if st.button("Use my face instead", type="tertiary", width="stretch", key="fv_use_face"):
+            _switch(False)
+
     @st.dialog(title, width="medium", position="center", on_dismiss=lambda: _handle_dismiss(rerun=False))
     def _dialog():
-        cam_col, info_col = st.columns([1.15, 1], gap="medium")
+        if can_use_password and st.session_state.get("_fv_use_password"):
+            _password_page()
+            return
+        stage = st.empty()
+        buttons = st.container()
+        if can_use_password and buttons.button("Use my password", type="tertiary", width="stretch",
+                                               key="fv_use_password"):
+            _switch(True)
         if st.session_state.pop("_fv_modal_run", False):
-            st.session_state.pop("_fv_modal_err", None)
-            mount_camera_stage(preview_container=cam_col, info_container=info_col)
-            try:
-                res = action_fn()
-            except Exception as exc:
-                release_camera(wf)
-                st.session_state["_fv_modal_err"] = exc
+            mount_camera_stage(stage.container(), modal=True)
+            on_camera_frame(None, "Getting ready ...")
+            if _attempt():
+                st.rerun()
+            stage.empty()
+
+        with stage.container():
+            if "_fv_modal_err" in st.session_state:
+                _show_error()
             else:
-                release_camera(wf)
-                st.session_state.pop(modal_key, None)
-                st.session_state.pop("_fv_modal_err", None)
-                on_success(res)
-                st.rerun()
-
-        with info_col:
-            err = st.session_state.get("_fv_modal_err")
-            if err is not None:
-                st.markdown('<div class="fv-modal-step">Step 1 of 3 · Stopped</div>', unsafe_allow_html=True)
-                from ui import state
-                headline, tip = state.friendly_error(str(err))
-                theme.card_error(headline, str(err), tip)
-            elif not st.session_state.get("_cam_rt"):
-                st.markdown('<div class="fv-modal-step">Step 1 of 3 · Ready</div>', unsafe_allow_html=True)
-                theme.card_info("Camera ready", "Click Retry to start a fresh liveness and face scan.")
-
+                theme.card_info("Ready when you are", "Press Try again to start the face check.")
             c1, c2 = st.columns(2)
-            if c1.button("Cancel", width="stretch", key="fv_modal_cancel"):
+            if c1.button("Close", width="stretch", key="fv_modal_cancel"):
                 _handle_dismiss(rerun=True)
-            if c2.button("Retry", type="primary", width="stretch", key="fv_modal_retry"):
-                st.session_state.pop("_fv_modal_err", None)
-                _stage_runtime().clear()
-                st.session_state["_fv_modal_run"] = True
-                st.rerun()
-
-        with cam_col:
-            if st.session_state.get("_fv_modal_err") is not None:
-                theme.card_info("Camera standby", "Webcam released. Click Retry to scan again.")
+            with c2:
+                if st.session_state.get("_fv_wait_until", 0) > time.time():
+                    _count_down()
+                elif st.button("Try again", type="primary", width="stretch", key="fv_modal_retry"):
+                    _switch(False)
 
     _dialog()

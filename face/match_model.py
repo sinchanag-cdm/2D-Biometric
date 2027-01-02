@@ -1,12 +1,15 @@
-"""face/match_model.py - is it the same person in all pictures of ONE face check?
+"""face/match_model.py - the model that decides "same person or not".
 
     align(frame, landmarks)  -> 112x112 BGR face, eyes, nose and mouth at fixed places
     embed_faces(faces)       -> one unit-length row of 512 numbers per face
     warm_up()                -> load the model before the first face check
 
-Registration and unlocking still use FaceNet (face/embed.py), so registered faces and
-locked files are not affected by this model. app/face_backend.py uses it to refuse a
-check where one person does the movements and then holds up a photo of somebody else.
+Why not FaceNet (face/embed.py) any more: on a real webcam it accepted a brother in 26 of 30
+tries, and this model in 0 of 30. Accounts that were registered with FaceNet still open until
+their owner does one new scan. It can't tell identical twins apart.
+
+app/face_backend.py also uses it to refuse a check where one person does the movements and then
+holds up a photo of somebody else.
 
 Model: InsightFace w600k_r50. Licence: NON-COMMERCIAL RESEARCH use only.
 """
@@ -16,7 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from face.detect import LEFT_EYE_CORNERS, RIGHT_EYE_CORNERS, face_box
+from face.detect import LEFT_EYE_CORNERS, RIGHT_EYE_CORNERS, fix_light
 
 MODEL_PATH = Path(__file__).resolve().parent.parent / "models" / "w600k_r50.onnx"
 SIZE = 112
@@ -26,37 +29,11 @@ NOSE, MOUTH_LEFT, MOUTH_RIGHT = 1, 61, 291
 PLACES = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366],
                    [41.5493, 92.3655], [70.7299, 92.2041]])
 
-DARK_FACE = 90               # darker than this: fix_light() brightens the face first
-FLAT_FACE = 145              # less contrast than this (washed out): fix_light() too
+# setup/selftest.py measures on this laptop which way of running the model is faster, see tune()
+SPEED_FILE = MODEL_PATH.with_name("w600k_speed.txt")
 
 _session = None
 _lock = threading.Lock()
-
-
-def _face_grey(frame, landmarks):
-    x1, y1, x2, y2 = face_box(landmarks, frame.shape, margin=0)
-    crop = frame[y1:y2, x1:x2]
-    return cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.size else None
-
-
-def fix_light(frame, landmarks):
-    """Brighten a face that is dark or washed out because of light BEHIND the person.
-
-    With a window or lamp in the background the webcam exposes for the background, so the
-    face goes dark. The detail is still there: stretch the face's own darkest and
-    brightest levels to the full range, then lift the middle tones. A face in normal
-    light is returned unchanged, so faces registered earlier keep working.
-    """
-    grey = _face_grey(frame, landmarks)
-    if grey is None:
-        return frame
-    low, high = np.percentile(grey, [1, 99])
-    if grey.mean() >= DARK_FACE and high - low >= FLAT_FACE:
-        return frame
-    curve = np.clip((np.arange(256) - low) / max(high - low, 20), 0, 1)
-    middle = np.clip(curve[grey].mean(), 0.02, 0.98)
-    gamma = np.clip(np.log(0.45) / np.log(middle), 0.45, 1.6)
-    return cv2.LUT(frame, (curve ** gamma * 255).astype(np.uint8))
 
 
 def _get_session():
@@ -69,9 +46,46 @@ def _load():
     if _session is None:
         if not MODEL_PATH.exists():
             raise FileNotFoundError("The new face model is missing. Run:  python scripts/download_models.py")
-        import onnxruntime
-        _session = onnxruntime.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
+        try:
+            extended = SPEED_FILE.read_text().strip() == "extended"
+        except OSError:
+            extended = False
+        _session = _open(extended)
     return _session
+
+
+def _open(extended: bool):
+    """extended: without the processor-specific layout, which is slower on some laptops. The
+    numbers it gives are the same (they differ by less than 0.00001)."""
+    import os
+
+    import onnxruntime
+    options = onnxruntime.SessionOptions()      # it works while the camera runs: leave half for that
+    options.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    if extended:
+        options.graph_optimization_level = onnxruntime.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
+    return onnxruntime.InferenceSession(str(MODEL_PATH), options, providers=["CPUExecutionProvider"])
+
+
+def tune() -> str:
+    """Try both ways on this laptop and remember the faster one. Takes a few seconds, once."""
+    import time
+    picture = np.full((1, 3, SIZE, SIZE), 0.1, np.float32)
+    best = {}
+    for name in ("all", "extended"):
+        session = _open(name == "extended")
+        feed = {session.get_inputs()[0].name: picture}
+        session.run(None, feed)
+        times = []
+        for _ in range(7):
+            start = time.perf_counter()
+            session.run(None, feed)
+            times.append(time.perf_counter() - start)
+        best[name] = float(np.median(times))
+    choice = min(best, key=best.get)
+    SPEED_FILE.write_text(choice)
+    return f"{choice} ({', '.join(f'{k} {1000 * v:.0f} ms' for k, v in best.items())})"
 
 
 def _move_to_places(points):

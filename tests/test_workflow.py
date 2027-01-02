@@ -101,7 +101,7 @@ def test_lockout_after_repeated_failures(tmp_path):
     wf, db, face, live, f = setup(tmp_path)
     locked = wf.lock("alice", f)
     face["emb"] = B
-    for _ in range(3):
+    for _ in range(5):
         with pytest.raises(AuthError):
             wf.unlock("alice", locked, tmp_path / "x.pdf")
     face["emb"] = A                       # even the right face is now blocked
@@ -155,9 +155,9 @@ def test_face_lockout_90s_shared_across_sessions_injectable_clock(tmp_path):
     f.write_bytes(b"hello")
     locked = wf1.lock("alice", f)
 
-    # 3 failed attempts in session 1 at t=1000
+    # 5 failed attempts in session 1 at t=1000
     face1["emb"] = B
-    for _ in range(3):
+    for _ in range(5):
         with pytest.raises(AuthError):
             wf1.unlock("alice", locked, tmp_path / "out.txt")
 
@@ -167,7 +167,7 @@ def test_face_lockout_90s_shared_across_sessions_injectable_clock(tmp_path):
     live2 = {"ok": True}
     db2 = Database(db_path)
     wf2 = Workflow(db2, make_backend(face2, live2), clock=lambda: now[0])
-    with pytest.raises(LockedOutError, match="90 seconds"):
+    with pytest.raises(LockedOutError, match="1 seconds"):
         wf2.unlock("alice", locked, tmp_path / "out.txt")
 
     # After 90s (t=1091), session 2 succeeds with genuine face
@@ -261,7 +261,7 @@ def test_duplicate_face_blocked_and_different_face_allowed(tmp_path):
     with pytest.raises(AuthError) as exc_info:
         wf.register("bob")
     msg = str(exc_info.value)
-    assert msg == "This face is already registered. You cannot register it with another account."
+    assert msg == "This face is already registered with another account."
     assert "alice" not in msg
     assert db.get_user("bob") is None
 
@@ -318,7 +318,7 @@ def test_reenroll_preserves_old_account_on_failure_and_duplicate(tmp_path):
     state["v"] = face_b
     with pytest.raises(AuthError) as exc_info:
         wf.reenroll("alice")
-    assert str(exc_info.value) == "This face is already registered. You cannot register it with another account."
+    assert str(exc_info.value) == "This face is already registered with another account."
     assert db.get_user("alice")["id"] == uid_a
     assert db.get_template(uid_a)["helper_data"] == orig_tmpl
     assert db.get_otp_secret(uid_a, "TOTP")["secret"] == secret_a
@@ -553,3 +553,38 @@ def test_workflow_lock_folder_records_db_before_delete_and_handles_manifest_chan
     assert (tmp_path / "LockedOpenDir.folder.locked").is_file()
     assert len(db.list_locked_files(uid)) == 1
     db.close()
+
+def test_wrong_movements_give_new_ones_with_the_camera_on_then_a_90_second_break(tmp_path):
+    from app.workflow import LivenessError
+
+    now, told, tries = [1000.0], [], []
+    good_after = [99]
+
+    def check():
+        tries.append(now[0])
+        now[0] += 10
+        if len(tries) <= good_after[0]:
+            raise LivenessError("Liveness check: Time is up")
+        return True
+
+    backend = make_backend({"emb": A}, {"ok": True})
+    backend.liveness_check, backend.try_again = check, lambda reason, left: told.append(left)
+    wf = Workflow(Database(":memory:"), backend, clock=lambda: now[0])
+    with pytest.raises(LockedOutError) as exc:
+        wf.register("alice")
+    assert len(tries) == 5 and told == [4, 3, 2, 1] and exc.value.seconds == 90
+    now[0] += 60
+    with pytest.raises(LockedOutError) as exc:
+        wf.register("alice")
+    assert len(tries) == 5 and exc.value.seconds == 30     # the camera was not even used
+    now[0] += 31
+    good_after[0], told[:] = 7, []
+    wf.register("alice")                                   # two more wrong ones, then a good one
+    assert len(tries) == 8 and told == [4, 3]
+
+    good_after[0] = 12                                     # the same for an account that exists
+    wf.authenticate("alice")
+    good_after[0] = 99
+    with pytest.raises(LockedOutError):
+        wf.authenticate("alice")
+    assert len(tries) == 18

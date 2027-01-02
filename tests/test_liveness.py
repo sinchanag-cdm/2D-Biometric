@@ -18,7 +18,7 @@ class Clock:
         return self.t
 
 
-def head(eye=0.3, mouth=0.0):
+def head(eye=0.3, mouth=0.0, smile=1.0):
     """478 points of a head in 3D. x right, y down, z away from the camera. Face width about 2."""
     rng = np.random.default_rng(1)
     xy = rng.uniform(-1, 1, (478, 2)) * [0.9, 1.1]
@@ -31,7 +31,8 @@ def head(eye=0.3, mouth=0.0):
         xy[p1], xy[p4] = (cx - w / 2, -.35), (cx + w / 2, -.35)
         xy[p2], xy[p6] = (cx - w / 6, -.35 - half), (cx - w / 6, -.35 + half)
         xy[p3], xy[p5] = (cx + w / 6, -.35 - half), (cx + w / 6, -.35 + half)
-    gap = mouth * .7
+    xy[61, 0], xy[291, 0] = -.35 * smile, .35 * smile
+    gap = mouth * .7 * smile
     xy[13], xy[14] = (0, .7 - gap / 2), (0, .7 + gap / 2)
     z = .65 * (xy[:, 0] ** 2 + .3 * xy[:, 1] ** 2)            # round, the ears lie further back
     z[L.NOSE] = [-.5, -.5, -.35]                            # the nose sticks out
@@ -84,7 +85,10 @@ BLINK = [real(eye=.3), real(eye=.05), real(eye=.3)]
 LEFT = [real(turn=t) for t in (0, 0, 10, 20, 26, 28, 28, 28, 20, 10, 0, 0)]
 RIGHT = [real(turn=-t) for t in (0, 0, 10, 20, 26, 28, 28, 28, 20, 10, 0, 0)]
 MOUTH = [real(mouth=m) for m in (.2, .6, .6, .6, .1, 0)]
-DO = {"turn_left": LEFT, "turn_right": RIGHT, "blink": BLINK, "open_mouth": MOUTH}
+UP = [real(tilt=-t) for t in (0, 0, 8, 14, 18, 20, 20, 20, 12, 4, 0, 0)]
+DOWN = [real(tilt=t) for t in (0, 0, 8, 14, 18, 20, 20, 20, 12, 4, 0, 0)]
+SMILE = [real(smile=w) for w in (1, 1.1, 1.3, 1.3, 1.3, 1.3, 1.1, 1)]
+DO = {"tilt_up": UP, "tilt_down": DOWN, "smile": SMILE, "turn_left": LEFT, "turn_right": RIGHT, "blink": BLINK, "open_mouth": MOUTH}
 
 
 @pytest.mark.parametrize("steps", L.CHALLENGES)
@@ -95,10 +99,10 @@ def test_a_real_head_passes_every_check(steps):
     assert feed(ch, *DO[steps[1]]) == "passed"
 
 
-def test_eight_checks_each_with_a_turn_and_a_face_action():
-    assert len(set(L.CHALLENGES)) == 8
+def test_24_checks_each_with_a_head_move_and_a_face_action():
+    assert len(set(L.CHALLENGES)) == 24
     for steps in L.CHALLENGES:
-        assert len(set(steps) & set(L.TURNS)) == 1 and len(set(steps) & set(L.FACE_ACTIONS)) == 1
+        assert len(set(steps) & set(L.TURNS + L.TILTS)) == 1 and len(set(steps) & set(L.FACE_ACTIONS)) == 1
 
 
 def test_a_still_photo_passes_nothing():
@@ -118,6 +122,33 @@ def test_a_flat_photo_has_no_depth_however_it_is_held(turn, tilt, roll):
     feed(ch, *[photo()] * 7, *[photo(turn * k / 10, tilt * k / 10, roll * k / 10) for k in range(11)],
          *[photo(turn, tilt, roll)] * 10)
     assert ch.step == 0
+
+
+@pytest.mark.parametrize("want", L.TILTS)
+@pytest.mark.parametrize("roll", [0, 30])
+@pytest.mark.parametrize("tilt", [-60, -40, -20, 20, 40, 60])
+def test_tilting_a_flat_photo_is_not_looking_up_or_down(want, tilt, roll):
+    ch = check(want, "blink")
+    down = photo(tilt=tilt, roll=roll)
+    fooled = np.array(down)                     # even if MediaPipe believes the tilt completely
+    fooled[152, 2] = fooled[10, 2] + np.tan(np.radians(tilt)) * (fooled[152, 1] - fooled[10, 1]) * .75
+    feed(ch, *[photo()] * 7, *[down] * 8, *[fooled] * 8)
+    assert ch.step == 0
+
+
+def test_moving_a_photo_is_not_a_smile():
+    for tilt, turn in ((0, 30), (0, 60), (40, 0), (-40, 20)):
+        ch = check("smile", "turn_left")
+        feed(ch, *[photo()] * 7, *[photo(tilt=tilt * k / 10, turn=turn * k / 10) for k in range(11)] * 2)
+        assert ch.step == 0
+
+
+def test_tilting_the_wrong_way_or_too_little():
+    ch = check("tilt_up", "blink")
+    feed(ch, *STRAIGHT, *[real(tilt=-8)] * 10)
+    assert ch.step == 0 and "a bit more" in ch.instruction
+    ch = check("tilt_up", "blink")
+    assert feed(ch, *STRAIGHT, *[real(tilt=25)] * 5) == "failed" and "wrong direction" in ch.reason
 
 
 def test_rotating_a_photo_no_longer_counts_as_a_turn():
@@ -204,10 +235,38 @@ def test_no_face_at_all_fails():
     assert ch.update(None, SHAPE) == "failed" and ch.normal is None
 
 
-def test_never_the_same_check_twice_even_after_a_restart():
-    picks = [L.pick_challenge() for _ in range(200)]
-    assert all(a != b for a, b in zip(picks, picks[1:])) and set(picks) == set(L.CHALLENGES)
-    assert L.LAST_CHALLENGE_FILE.read_text() == "+".join(picks[-1])
+def test_the_next_people_always_get_different_checks():
+    picks = [L.pick_challenge() for _ in range(400)]
+    assert set(picks) == set(L.CHALLENGES)
+    for i, pick in enumerate(picks):
+        assert pick not in picks[max(0, i - L.NOT_AGAIN):i]
+        assert i == 0 or not set(pick) & set(picks[i - 1])      # both movements are new
+    assert L.LAST_CHALLENGE_FILE.read_text().split()[-1] == "+".join(picks[-1])
+
+
+def test_relaxed_is_only_a_straight_face_without_an_expression():
+    ch = check("turn_left", "blink")
+    assert not ch.relaxed(STRAIGHT[0], SHAPE)          # your normal face is not known yet
+    feed(ch, *STRAIGHT)
+    assert ch.relaxed(STRAIGHT[-1], SHAPE)
+    assert not ch.relaxed(None, SHAPE) and not all(ch.relaxed(x, SHAPE) for x in LEFT)
+    assert not all(ch.relaxed(x, SHAPE) for x in BLINK)
+
+
+def test_shorter_check_is_one_head_movement_that_changes():
+    picks = [L.pick_challenge(head_only=True) for _ in range(60)]
+    assert {p[0] for p in picks} == set(L.TURNS + L.TILTS) and all(len(p) == 1 for p in picks)
+    assert all(a != b for a, b in zip(picks, picks[1:]))
+    assert len(L.pick_challenge()) == 2
+
+
+@pytest.mark.parametrize("move", L.TURNS + L.TILTS)
+def test_photo_fails_the_shorter_check_too(move):
+    for turn in (-50, -40, -25, 25, 40, 50):
+        for roll in (0, 20):
+            ch = check(move)
+            feed(ch, *[photo()] * 7, *[photo(turn=turn, roll=roll)] * 30)
+            assert ch.status != "passed"
 
 
 def test_numbers_line_for_the_log():
@@ -225,6 +284,14 @@ def person(seed):
 OWNER, OTHER = person(1), person(2)
 
 
+def done(value):
+    """What the camera session keeps per picture: a result that was calculated on the side."""
+    from concurrent.futures import Future
+    f = Future()
+    f.set_result(value)
+    return f
+
+
 @pytest.fixture
 def session(monkeypatch):
     """Here a "picture" is just the numbers of the person in it."""
@@ -233,20 +300,20 @@ def session(monkeypatch):
 
 
 def test_same_person_all_the_time_is_fine(session):
-    session.proofs = [("turn_left", OWNER), ("blink", OWNER)]
-    assert session._check_same_person([OWNER] * 7) == [True] * 7
+    session.proofs = [("turn_left", done(OWNER)), ("blink", done(OWNER))]
+    assert session._check_same_person([done(OWNER)] * 7) == [True] * 7
 
 
 @pytest.mark.parametrize("proofs", [(OTHER, OTHER), (OWNER, OTHER), (OTHER, OWNER)])
 def test_swapping_to_a_photo_is_refused(session, proofs):
-    session.proofs = list(zip(("turn_left", "blink"), proofs))
+    session.proofs = list(zip(("turn_left", "blink"), map(done, proofs)))
     with pytest.raises(LivenessError, match="same person"):
-        session._check_same_person([OWNER] * 7)
+        session._check_same_person([done(OWNER)] * 7)
 
 
 def test_one_bad_picture_is_left_out(session):
-    session.proofs = [("turn_left", OWNER), ("blink", OWNER)]
-    assert session._check_same_person([OWNER, OWNER, OTHER, OWNER, OWNER]) == [True, True, False, True, True]
+    session.proofs = [("turn_left", done(OWNER)), ("blink", done(OWNER))]
+    assert session._check_same_person([done(x) for x in (OWNER, OWNER, OTHER, OWNER, OWNER)]) == [True, True, False, True, True]
 
 
 @pytest.fixture
@@ -280,7 +347,7 @@ def test_camera_check_fails_for_a_photo(film):
     s = film([photo()] * 7 + [photo(turn=40, roll=20)] * 400, ("turn_left", "blink"))
     with pytest.raises(LivenessError, match="Time is up"):
         s.liveness_check()
-    assert s.cap is None
+    assert s.cap is not None and not s.proofs     # the camera stays on for the next try
 
 
 def test_empty_chair_is_not_a_failed_try(film):
@@ -292,7 +359,7 @@ def test_empty_chair_is_not_a_failed_try(film):
 
 def test_get_embedding_refuses_a_photo_held_up_after_the_movements(film, monkeypatch):
     s = film([], ("turn_left", "blink"))
-    s.proofs = [("turn_left", OTHER), ("blink", OTHER)]
+    s.proofs = [("turn_left", done(OTHER)), ("blink", done(OTHER))]
     monkeypatch.setattr(match_model, "embed_faces", lambda crops: np.stack(crops))
     monkeypatch.setattr(s, "_wait_for_neutral_steady", lambda cap: None)
     monkeypatch.setattr(face_backend, "is_neutral_pose", lambda lm, shape: True)
@@ -324,13 +391,13 @@ def _raise(exc):
 @pytest.mark.parametrize("live, emb", [
     (_raise(LivenessError("Liveness check: photo")), lambda: [0.1]),
     (lambda: True, _raise(LivenessError("Liveness check: face changed")))])
-def test_three_photo_tries_lock_the_account(live, emb, tmp_path):
+def test_five_photo_tries_lock_the_account(live, emb, tmp_path):
     from app.workflow import LockedOutError
     wf = _workflow(live, emb)
     f = tmp_path / "a.txt"
     f.write_text("x")
-    for _ in range(3):
-        with pytest.raises(AuthError, match="Liveness"):
+    for n in range(5):
+        with pytest.raises(AuthError, match="Liveness|Too many" if n == 4 else "Liveness"):
             wf.lock("sam", f)
     with pytest.raises(LockedOutError):
         wf.lock("sam", f)
@@ -344,3 +411,14 @@ def test_empty_chair_never_locks_the_account(tmp_path):
     for _ in range(5):
         with pytest.raises(AuthError, match="No face"):
             wf.lock("sam", f)
+
+
+def test_an_action_the_camera_could_not_see_is_replaced_and_the_head_movement_stays():
+    from liveness.liveness import FACE_ACTIONS, TILTS, TURNS, pick_challenge
+    for without in ({"blink"}, {"blink", "smile"}):
+        for _ in range(60):
+            steps = pick_challenge(without=without)
+            assert not set(steps) & without and len(steps) == 2
+            assert set(steps) & set(TURNS + TILTS) and set(steps) & set(FACE_ACTIONS)
+    assert len(pick_challenge(without=set(FACE_ACTIONS))) == 2          # never an easier check
+    assert pick_challenge(head_only=True, without={"blink"})[0] in TURNS + TILTS

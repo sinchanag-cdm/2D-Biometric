@@ -258,10 +258,11 @@ def free_folder_path(path: Path) -> Path:
         n += 1
 
 
-def unlock_folder_archive(locked_path, key: bytes, out_dir: Optional[str] = None) -> Path:
+def unlock_folder_archive(locked_path, key: bytes, out_dir: Optional[str] = None, keep_locked: bool = False) -> Path:
     """Decrypt `<name>.folder.locked`, extract to a staging folder, verify, and move into place.
 
-    Deletes `.folder.locked` only after the restored folder is verified and moved.
+    Deletes `.folder.locked` only after the restored folder is verified and moved, or never
+    with keep_locked.
     """
     if len(key) != 32:
         raise ValueError("Key must be exactly 32 bytes (AES-256)")
@@ -317,5 +318,6 @@ def unlock_folder_archive(locked_path, key: bytes, out_dir: Optional[str] = None
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
-    lp.unlink(missing_ok=True)
+    if not keep_locked:
+        lp.unlink(missing_ok=True)
     return final_dir

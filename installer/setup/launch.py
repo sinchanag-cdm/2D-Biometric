@@ -29,7 +29,7 @@ def main() -> int:
     print("Keep this window open while you use FaceVault. Close it to stop FaceVault.\n")
     return subprocess.call(
         [
-            sys.executable, "-m", "streamlit", "run", "ui/app.py",
+            sys.executable, "-m", "streamlit", "run", "ui/serve.py",
             "--server.address", "127.0.0.1",   # only this laptop can open it
             "--server.port", PORT,
             "--server.showEmailPrompt", "false",

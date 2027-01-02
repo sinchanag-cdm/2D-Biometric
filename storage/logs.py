@@ -146,6 +146,43 @@ class Logger:
         ).fetchone()
         return row["n"]
 
+    def tries_left(self, user_id: Optional[int], events, tries: int, wait: int, *,
+                   now: Optional[float] = None):
+        """(tries left, seconds until the next try). After `tries` failures in a row, `wait` seconds.
+
+        Then there are `tries` new ones. A check that went well starts the count again, and so
+        do 15 quiet minutes. user_id None: registrations, which have no account yet."""
+        ref = time.time() if now is None else float(now)
+        marks = ", ".join("?" * len(events))
+        good = "'AUTH_OK', 'REGISTER'" + (", 'REENROL'" if user_id is not None else "")
+        who = "username IS NOT NULL" if user_id is None else "user_id = ?"
+        args = [] if user_id is None else [user_id]
+        fails = "user_id IS NULL" if user_id is None else "user_id = ?"
+        with self.db._lock:
+            rows = self.db._conn.execute(
+                f"SELECT ts FROM audit_log WHERE {fails} AND event IN ({marks}) AND ts >= ? AND id > "
+                f"(SELECT COALESCE(MAX(id), 0) FROM audit_log WHERE {who} AND status = 'Success' "
+                f"AND event IN ({good})) ORDER BY id",
+                [*args, *events, ref - 900, *args]).fetchall()
+        count, until = 0, 0.0
+        for row in rows:
+            if count == tries:
+                count = 0
+            count += 1
+            if count == tries:
+                until = row["ts"] + wait
+        if count < tries:
+            return tries - count, 0.0
+        return (0, until - ref) if until > ref else (tries, 0.0)
+
+    def count_events_since(self, event: str, user_id: int, seconds: int, *, now: Optional[float] = None) -> int:
+        ref = time.time() if now is None else float(now)
+        with self.db._lock:
+            return self.db._conn.execute(
+                "SELECT COUNT(*) AS n FROM audit_log WHERE user_id = ? AND event = ? AND ts >= ?",
+                (user_id, event, ref - seconds),
+            ).fetchone()["n"]
+
     # ---------- writers ----------
     def log_register(self, user_id: Optional[int], detail: Optional[str] = None,
                      *, ok: bool = True, username: Optional[str] = None):
@@ -188,8 +225,8 @@ class Logger:
         self.db.log_event(LIVENESS_OK, user_id, detail, username=username, status="Success")
 
     def log_liveness_fail(self, user_id: Optional[int], challenge: str,
-                          *, username: Optional[str] = None):
-        self.db.log_event(LIVENESS_FAIL, user_id, challenge, username=username, status="Failed")
+                          *, username: Optional[str] = None, ts: Optional[float] = None):
+        self.db.log_event(LIVENESS_FAIL, user_id, challenge, username=username, status="Failed", ts=ts)
 
     def log_lock_request(self, user_id: Optional[int], filename: str,
                          *, username: Optional[str] = None):

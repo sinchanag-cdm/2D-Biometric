@@ -13,9 +13,11 @@ def open_camera(index=CAMERA_INDEX):
         cap = cv2.VideoCapture(index)  # fall back to OpenCV's default backend
     if not cap.isOpened():
         raise RuntimeError("Could not open the webcam. Is another app using it?")
-    # The first few frames are often dark while the camera adjusts.
-    for _ in range(5):
-        cap.read()
+    # Some cameras start with a few empty or black frames. Go on with the first real one.
+    for _ in range(10):
+        ok, frame = cap.read()
+        if ok and frame is not None and frame.mean() > 10:
+            break
     return cap
 
 
